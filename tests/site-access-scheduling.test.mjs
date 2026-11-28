@@ -66,7 +66,7 @@ test('all workspaces defer the blocked site while another site runs; sources res
   await settle();
   assert.ok(f.launches.some((r) => r.automationId === two && r.sourceUrl === source));
 });
-test('Scan now skips the gap after another workspace’s round, not a round still open', async (t) => {
+test('Scan now skips the gap after another workspace’s round and a round still open', async (t) => {
   const f = fixture(t),
     one = f.create(),
     two = f.create(),
@@ -76,10 +76,16 @@ test('Scan now skips the gap after another workspace’s round, not a round stil
   await f.runtime.runSource(one, source);
   await settle();
   assert.ok(f.launches.some((r) => r.automationId === one && r.sourceUrl === source));
+  // A due round of a third workspace waits for the open one…
+  f.db.enable(three);
+  await f.runtime.tick();
+  await settle();
+  assert.ok(!f.launches.some((r) => r.automationId === three && r.sourceUrl === source));
+  assert.equal(f.db.sources(three).find((s) => s.url === source).siteTurn.scanning, true);
+  // …until the user presses Scan now.
   await f.runtime.runSource(three, source);
   await settle();
-  assert.ok(!f.launches.some((r) => r.automationId === three));
-  assert.equal(f.db.sources(three).find((s) => s.url === source).siteTurn.scanning, true);
+  assert.ok(f.launches.some((r) => r.automationId === three && r.sourceUrl === source));
 });
 test('a blocked source retains its checkpoint and resumes automatically after shared recovery', async (t) => {
   const f = fixture(t),

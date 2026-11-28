@@ -166,6 +166,9 @@ export function linkedInSignedInSearch(value) {
 // The people the posting shows (its hiring team and others LinkedIn suggests
 // reaching out to) come along: each is a profile link holding the name, the
 // connection degree, the headline and LinkedIn's reason ("School alum from …").
+// Since 2026-11 the "about the job" component carries a random key: its
+// heading marks it, and the job ID comes from the posting's other
+// JobDetails_…_<ID> components or from its own address.
 export function collectLinkedInPosting() {
   const clean = (value) =>
     String(value ?? '')
@@ -220,13 +223,23 @@ export function collectLinkedInPosting() {
       hiringTeam,
     });
   }
+  const heading = [...document.querySelectorAll('h1, h2, h3')].find((node) =>
+      /^(?:About the job|Info zum Job|Über den Job|À propos de l’offre d’emploi|Acerca del empleo|Over de vacature|İş hakkında)$/i.test(
+        clean(/** @type {HTMLElement} */ (node).textContent),
+      ),
+    ),
+    about =
+      document.querySelector('[componentkey^="JobDetails_AboutTheJob_"]') ??
+      heading?.closest('[componentkey]') ??
+      null;
   return {
     url: location.href,
     key:
-      document
-        .querySelector('[componentkey^="JobDetails_AboutTheJob_"]')
-        ?.getAttribute('componentkey')
-        ?.match(/_(\d+)$/)?.[1] ?? null,
+      [...document.querySelectorAll('[componentkey^="JobDetails"]')]
+        .map((node) => node.getAttribute('componentkey')?.match(/^JobDetails_\w+?_(\d+)$/)?.[1])
+        .find(Boolean) ??
+      String(location.pathname ?? '').match(/^\/jobs\/view\/(?:[^/]*-)?(\d+)\/?$/)?.[1] ??
+      null,
     title:
       text([
         '.job-details-jobs-unified-top-card__job-title h1',
@@ -250,15 +263,20 @@ export function collectLinkedInPosting() {
       '.job-details-jobs-unified-top-card__bullet',
       '.topcard__flavor--bullet',
     ]),
-    description: text([
-      '[componentkey^="JobDetails_AboutTheJob_"] [data-testid="expandable-text-box"]',
-      '[componentkey^="JobDetails_AboutTheJob_"]',
-      '#job-details',
-      '.jobs-description__content .jobs-box__html-content',
-      '.jobs-description-content__text',
-      '.show-more-less-html__markup',
-      '.description__text',
-    ]),
+    description:
+      clean(
+        /** @type {HTMLElement | null} */ (
+          about?.querySelector('[data-testid="expandable-text-box"]')
+        )?.innerText,
+      ) ||
+      text([
+        '[componentkey^="JobDetails_AboutTheJob_"]',
+        '#job-details',
+        '.jobs-description__content .jobs-box__html-content',
+        '.jobs-description-content__text',
+        '.show-more-less-html__markup',
+        '.description__text',
+      ]),
     closed: /No longer accepting applications/i.test(document.body?.innerText ?? ''),
     people: [...people.values()],
   };

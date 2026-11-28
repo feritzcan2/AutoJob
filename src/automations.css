@@ -1452,6 +1452,13 @@
 .automation-results-table tr[data-open-tab='true'] .role-cell strong {
   color: #91eadf;
 }
+.automation-results-table .role-cell .record-title-link {
+  cursor: pointer;
+}
+.automation-results-table tr:not([data-outcome='closed']) .record-title-link:hover,
+.automation-results-table tr:not([data-outcome='closed']) .record-title-link:focus-visible {
+  text-decoration: underline;
+}
 
 .record-score-stale {
   display: block;

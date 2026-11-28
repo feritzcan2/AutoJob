@@ -74,7 +74,7 @@ export function finishAutomationRun({
     recipeNeedsTerms(automation.sourceSettings?.[active.sourceUrl]?.recipe)
   )
     throw Error(
-      'This source has no search terms yet. Choose up to 5 from the profile’s target roles, in the form siteSearch.notes describes when present, and save them with save_source_recipe terms before you complete the trial.',
+      'This source has no search terms yet. Choose up to 10 from the profile’s target roles, in the form siteSearch.notes describes when present, and save them with save_source_recipe terms before you complete the trial.',
     );
   const stop =
     collecting && active.collectorError && ['failed', 'blocked'].includes(status)

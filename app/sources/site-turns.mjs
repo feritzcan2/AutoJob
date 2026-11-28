@@ -6,7 +6,8 @@ import {siteDomainOf} from '../browser/site-access.mjs';
 // risk a block. A workspace starts a new scan round on a site only when no
 // other enabled workspace has a round open there, and only 30 minutes after
 // the last other workspace's round on that site ended. Rounds already under
-// way are never interrupted.
+// way are never interrupted. A round the user started with Scan now
+// (`open.userStarted`) waits for nobody.
 export const SITE_TURN_GAP_MS = 30 * 60000;
 
 // Open rounds go in the order they started; the workspace id breaks a tie
@@ -22,6 +23,7 @@ const before = (x, y) =>
  * started before it, and for the gap after a round that ended while it waited.
  */
 export function siteTurn(store, id, url, now, open = null) {
+  if (open?.userStarted) return null;
   const site = siteDomainOf(url);
   let gap = null;
   for (const other of store.list()) {

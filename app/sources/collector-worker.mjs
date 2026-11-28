@@ -130,7 +130,8 @@ export function prepareCollection(db, run, a) {
   persist(db, updated, work);
   return {searches: work.searches};
 }
-const CARRY_ROUNDS = 3;
+const CARRY_ROUNDS = 3,
+  UNREADABLE_PAGES = 2;
 // Listings left unreadable at the end of a round, by address and the rounds
 // they failed in. Kept in the source state so the next round starts with them.
 function carryListings(db, run, carried) {
@@ -200,6 +201,15 @@ export function saveCollectionPage(db, runId, page) {
       (!known.has(job.url) ||
         needsCollectorReview(db.store.workspaces.records.find(a.id, job.url))),
   );
+  // Wanted listings the site did not let the app read stay pending; they are
+  // neither reviewed nor dropped, and the round's end carries them over.
+  const unread = [
+    ...new Map(
+      (page.unavailable ?? [])
+        .filter((item) => item?.url && !processed.has(item.url))
+        .map((item) => [item.url, item]),
+    ).values(),
+  ];
   return db.jevTasks.atomic(() =>
     db.store.workspaces.tasks.atomic(() => {
       const task = db.jevTasks.create(a.id, run.taskId ?? run.id, {operation: 'collect_details'});
@@ -226,11 +236,31 @@ export function saveCollectionPage(db, runId, page) {
         });
       }
       db.jevTasks.save(task);
+      // Listings of this page's own cards; a re-read of an earlier pending
+      // listing is not a read of this page.
+      const fresh = unread.filter((item) => !search.pendingUrls.includes(item.url));
       // Result pages are mutable. Preserve missing addresses while the readable
       // subset is reviewed; a later page may contain an address that moved.
       search.pendingUrls = [
-        ...new Set([...search.pendingUrls, ...picked.map((j) => j.url)]),
+        ...new Set([
+          ...search.pendingUrls,
+          ...picked.map((j) => j.url),
+          ...unread.map((item) => item.url),
+        ]),
       ].filter((url) => !processed.has(url));
+      // Consecutive pages whose wanted listings could all not be read, in this
+      // run: the reader is failing, not the listings (collectSourcePage stops).
+      work.unreadablePages =
+        fresh.length && !picked.length
+          ? {
+              runId: run.id,
+              pages: (work.unreadablePages?.runId === run.id ? work.unreadablePages.pages : 0) + 1,
+              listings:
+                (work.unreadablePages?.runId === run.id ? work.unreadablePages.listings : 0) +
+                fresh.length,
+              message: fresh[0].message,
+            }
+          : null;
       noteCards(
         search,
         picked.map((j) => ({url: j.url, title: j.title})),
@@ -239,7 +269,7 @@ export function saveCollectionPage(db, runId, page) {
       // Consecutive pages that hold only listings the workspace already knows;
       // a page fetched again after a restart counts once.
       checkpoint.knownPages =
-        jobs.length && !picked.length
+        jobs.length && !picked.length && !unread.length
           ? [...new Set([...(checkpoint.knownPages ?? []), page.url])]
           : [];
       // New listings by page; a page fetched again after a restart keeps its count.
@@ -267,7 +297,10 @@ export function saveCollectionPage(db, runId, page) {
         a.id,
         run.id,
         page.url,
-        `API: ${jobs.length} listings; ${picked.length} awaiting review.`,
+        `API: ${jobs.length} listings; ${picked.length} awaiting review.` +
+          (unread.length
+            ? ` ${unread.length} could not be read and stay pending: ${unread[0].message}`
+            : ''),
         jobs.map((j) => j.url),
       );
       const updated = db.run(run.id);
@@ -529,6 +562,19 @@ export async function collectSourcePage(
   if (!url) throw Error('The collector continuation page is missing; the scan is not complete.');
   if (search.collector.visitedPages?.includes(url))
     throw Error('API pagination returned the same page; the scan is not complete.');
+  // Two pages in a row where no wanted listing could be read: reading more
+  // pages would only fail the same way. The unread listings stay pending.
+  const failing = work.unreadablePages;
+  if (failing?.runId === run.id && failing.pages >= UNREADABLE_PAGES) {
+    carryListings(
+      db,
+      run,
+      Object.fromEntries(pendingScanUrls(work).map((url) => [url, work.carried?.[url] ?? 0])),
+    );
+    throw Error(
+      `None of the ${failing.listings} listings chosen on the last ${failing.pages} result pages could be read, so the scan stopped instead of reading further pages. Last read error: ${failing.message} The listings stay pending and are read again when the scan is retried.`,
+    );
+  }
   let page;
   if (selectCards && adapter.readListings) {
     // Agent decisions: the agent chooses from the new cards which listings are

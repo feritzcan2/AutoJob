@@ -503,6 +503,7 @@ test('the LinkedIn posting reader reads the signed-in layout without named class
   const about = {
     innerText: 'Build 𝐫𝐞𝐥𝐢𝐚𝐛𝐥𝐞 APIs.\n\n\n\n\nKafka.',
     getAttribute: () => 'JobDetails_AboutTheJob_4478132255',
+    querySelector: () => null,
   };
   const saved = {document: globalThis.document, location: globalThis.location};
   globalThis.location = {href: 'https://www.linkedin.com/jobs/view/4478132255/'};
@@ -511,6 +512,7 @@ test('the LinkedIn posting reader reads the signed-in layout without named class
     body: {innerText: ''},
     querySelector: (selector) =>
       selector.startsWith('[componentkey^="JobDetails_AboutTheJob_"]') ? about : null,
+    querySelectorAll: (selector) => (selector.includes('componentkey') ? [about] : []),
   };
   try {
     assert.deepEqual(collectLinkedInPosting(), {
@@ -530,6 +532,39 @@ test('the LinkedIn posting reader reads the signed-in layout without named class
     );
     globalThis.document.title = 'Sign in | LinkedIn';
     assert.equal(collectLinkedInPosting().title, '', 'a tab title without a company is no posting');
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});
+
+test('the LinkedIn posting reader finds the about-the-job component by its heading', () => {
+  const box = {innerText: 'Build reliable APIs.\n\nKafka.'},
+    about = {querySelector: (selector) => (selector.includes('expandable-text-box') ? box : null)},
+    heading = {textContent: ' About the job ', closest: () => about},
+    company = {getAttribute: () => 'JobDetails_AboutTheCompany_4415667476'},
+    people = {getAttribute: () => 'JobDetailsPeopleWhoCanHelpSlot_4415667476'};
+  const saved = {document: globalThis.document, location: globalThis.location};
+  const page = (pathname, components) => {
+    globalThis.location = {href: 'https://www.linkedin.com' + pathname, pathname};
+    globalThis.document = {
+      title: 'Senior Engineer | LiveEO | LinkedIn',
+      body: {innerText: ''},
+      querySelector: () => null,
+      querySelectorAll: (selector) =>
+        selector.includes('componentkey') ? components : selector.includes('h2') ? [heading] : [],
+    };
+  };
+  try {
+    // Its own key is random; the job ID comes from another JobDetails component.
+    page('/jobs/search-results/', [people, company]);
+    const pane = collectLinkedInPosting();
+    assert.equal(pane.key, '4415667476');
+    assert.equal(pane.description, 'Build reliable APIs.\n\nKafka.');
+    // Without such a component the posting's own address gives the ID.
+    page('/jobs/view/4415667476/', []);
+    assert.equal(collectLinkedInPosting().key, '4415667476');
+    page('/jobs/search-results/', []);
+    assert.equal(collectLinkedInPosting().key, null, 'a results address names no posting');
   } finally {
     Object.assign(globalThis, saved);
   }
@@ -758,6 +793,7 @@ test('the LinkedIn posting reader keeps the people the posting shows', () => {
     body: {innerText: ''},
     querySelector: (selector) =>
       selector.startsWith('[componentkey^="JobDetailsPeopleWhoCanHelpSlot_"]') ? section : null,
+    querySelectorAll: () => [],
   };
   try {
     assert.deepEqual(collectLinkedInPosting().people, [

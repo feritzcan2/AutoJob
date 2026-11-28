@@ -75,7 +75,21 @@ test('recipes are validated as data: placeholders, form fields and pagination ki
   );
   assert.throws(
     () => normalizeSourceRecipe({entry: {kind: 'url_template', template}, terms: []}),
-    /1–5/,
+    /1–10/,
+  );
+  const tenTerms = Array.from({length: 10}, (_, i) => `Role ${i + 1}`);
+  assert.deepEqual(
+    normalizeSourceRecipe({entry: {kind: 'url_template', template}, terms: tenTerms}).terms,
+    tenTerms,
+    'a source keeps more than five search terms',
+  );
+  assert.throws(
+    () =>
+      normalizeSourceRecipe({
+        entry: {kind: 'url_template', template},
+        terms: [...tenTerms, 'Role 11'],
+      }),
+    /1–10/,
   );
   const termed = normalizeSourceRecipe({
     entry: {kind: 'url_template', template},

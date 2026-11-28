@@ -29,7 +29,7 @@ export const RECIPE_STALE_FAILURES = 2;
 // listings are those the workspace had not recorded or rejected before.
 export const SCAN_SEARCH_PAGES = 5;
 export const SCAN_SEARCH_LISTINGS = 100;
-export const RECIPE_TERM_LIMIT = 5;
+export const RECIPE_TERM_LIMIT = 10;
 // Further search setups beside the main address, for a profile that accepts
 // different setups one address cannot carry (remote in a country, hybrid in a
 // city). Every term runs in every setup, up to RECIPE_SEARCH_LIMIT searches.

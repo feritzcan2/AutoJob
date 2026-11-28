@@ -581,7 +581,11 @@ export class WebTasks extends TaskRuns {
             // Another workspace's round on this site goes first (site-turns.mjs).
             if (siteTurn(this.db, a.id, source.url, this.now())) continue;
             batchId = randomUUID();
-            this.sourceState(a.id, source.url, {batchId, roundStartedAt: this.now()});
+            this.sourceState(a.id, source.url, {
+              batchId,
+              roundStartedAt: this.now(),
+              roundUserStarted: false,
+            });
           }
           const tasks = source.blocked
             ? this.queue.list(a.id, {batchId})
@@ -614,6 +618,7 @@ export class WebTasks extends TaskRuns {
             // Two rounds open on one site: the later one waits for the earlier.
             !siteTurn(this.db, a.id, source.url, this.now(), {
               startedAt: source.roundStartedAt,
+              userStarted: source.roundUserStarted,
             })
           )
             pending.push(...waiting.filter((task) => !task.retryAt || task.retryAt <= this.now()));

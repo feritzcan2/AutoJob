@@ -1200,6 +1200,19 @@ export function automationResultsTable(
           cell.className = 'role-cell';
           const heading = el('strong', result.title);
           heading.title = result.title;
+          // The title opens the listing, like Open ↗ in the row menu.
+          if (result.url) {
+            heading.className = 'record-title-link';
+            heading.tabIndex = 0;
+            heading.setAttribute('role', 'link');
+            heading.title = result.title + ' · Open source';
+            heading.onclick = () => api.openLink(result.url);
+            heading.onkeydown = (event) => {
+              if (event.key !== 'Enter') return;
+              event.preventDefault();
+              api.openLink(result.url);
+            };
+          }
           cell.append(heading);
           const meta = el('div', null, 'record-meta');
           for (const column of folded) {

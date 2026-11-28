@@ -181,7 +181,10 @@ export const sourceMethods = {
           // A shared site wait leaves the source blocked; its turn still shows.
           (!source.blocked || (siteWait && !siteWait.exhausted))
             ? source.batchId
-              ? siteTurn(this, id, source.url, this.now(), {startedAt: source.roundStartedAt})
+              ? siteTurn(this, id, source.url, this.now(), {
+                  startedAt: source.roundStartedAt,
+                  userStarted: source.roundUserStarted,
+                })
               : source.nextRunAt > this.now()
                 ? null
                 : siteTurn(this, id, source.url, this.now())

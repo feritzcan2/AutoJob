@@ -106,3 +106,13 @@ test('of two open rounds on one site the earlier goes on and the later waits, th
     'a round that ended before this one began is no reason to wait',
   );
 });
+
+test('a round the user started with Scan now waits for no other round or gap', () => {
+  const s = store(
+    workspace('a', 'Ferit', {[linkedin]: {batchId: 'r1', roundStartedAt: 100}}),
+    workspace('b', 'Irem', {[linkedin]: {batchId: 'r2', roundStartedAt: 200}}),
+    workspace('c', 'US', {[linkedin]: {roundEndedAt: now - 60000}}),
+  );
+  assert.equal(siteTurn(s, 'b', linkedin, now, {startedAt: 200, userStarted: true}), null);
+  assert.equal(siteTurn(s, 'b', linkedin, now, {startedAt: 200}).workspace, 'Ferit');
+});

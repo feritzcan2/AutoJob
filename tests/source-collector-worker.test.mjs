@@ -1158,3 +1158,60 @@ test('a newest-first collector reads its page budget and stops after two pages o
   assert.equal((await f.call('collect_source_page')).complete, true);
   assert.equal(f.reads(), 2, 'new listings come first, so known pages end the search');
 });
+
+test('a listing the collector could not read stays pending and is named unread at the end', async (t) => {
+  const f = fixture(t, {
+    readPage: (value) => {
+      const second = new URL(value).searchParams.get('page') === '2';
+      return {
+        ...parseHimalayasPage(value, {
+          jobs: second ? [{...jobs[0], guid: url('second')}] : [jobs[0]],
+          offset: second ? 20 : 0,
+          limit: 20,
+          totalCount: 21,
+        }),
+        unavailable: second ? [] : [{url: url('unread'), message: 'The posting gave no text.'}],
+      };
+    },
+  });
+  const first = await f.call('collect_source_page');
+  assert.ok(f.db.run(f.run.id).scan.pendingUrls.includes(url('unread')));
+  await handle(f, first);
+  let result = await f.call('collect_source_page');
+  for (let i = 0; i < 6 && !result.complete; i++) {
+    await handle(f, result);
+    result = await f.call('collect_source_page');
+  }
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.unread.urls, [url('unread')]);
+  assert.deepEqual(f.db.get(f.id).sourceState[source].carriedListings, {[url('unread')]: 1});
+});
+
+test('two result pages without one readable listing stop the scan with the read error', async (t) => {
+  const f = fixture(t, {
+    terms: ['backend'],
+    readPage: (value) => {
+      const next = new URL(value),
+        n = Number(next.searchParams.get('page') ?? 1);
+      next.searchParams.set('page', String(n + 1));
+      return {
+        url: value,
+        jobs: [],
+        page: n,
+        totalPages: 4,
+        nextUrl: next.href,
+        complete: false,
+        unavailable: [{url: url(`lost${n}`), message: 'The posting gave no text.'}],
+      };
+    },
+  });
+  await assert.rejects(
+    f.call('collect_source_page'),
+    /None of the 2 listings chosen on the last 2 result pages could be read.*no text/,
+  );
+  assert.equal(f.reads(), 2, 'no third page is read');
+  assert.deepEqual(f.db.get(f.id).sourceState[source].carriedListings, {
+    [url('lost1')]: 0,
+    [url('lost2')]: 0,
+  });
+});

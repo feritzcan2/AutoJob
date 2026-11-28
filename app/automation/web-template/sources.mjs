@@ -140,12 +140,20 @@ export const sourceMethods = {
     // resetSources cancels the pending task that carries the saved queue.
     if (fresh) this.db.forgetSourceScan(id, url);
     this.resetSources(id, [url]);
-    // Scan now is the user's call: it skips the gap after another workspace's
-    // round on this site (site-turns.mjs), not a round still open there.
+    // Scan now is the user's call: the round starts without waiting for
+    // another workspace's round on this site or the gap after it (site-turns.mjs).
     const state = this.db.get(id).sourceState?.[url] ?? {},
-      turn = siteTurn(this.db, id, url, this.now());
-    if (turn && !turn.scanning && !state.batchId && !state.siteBlocked && !state.accessRecovery)
-      this.sourceState(id, url, {batchId: randomUUID(), roundStartedAt: this.now()});
+      turn = state.batchId
+        ? siteTurn(this.db, id, url, this.now(), {startedAt: state.roundStartedAt})
+        : siteTurn(this.db, id, url, this.now());
+    if (turn && !state.siteBlocked && !state.accessRecovery)
+      this.sourceState(
+        id,
+        url,
+        state.batchId
+          ? {roundUserStarted: true}
+          : {batchId: randomUUID(), roundStartedAt: this.now(), roundUserStarted: true},
+      );
     await this.tick();
     return this.db.sources(id).find((s) => s.url === url);
   },

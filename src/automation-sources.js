@@ -469,7 +469,7 @@ export function automationSourcesPanel(host, api, {refresh, notice, ask}) {
           ? `Waiting for “${source.siteTurn.workspace}” to finish`
           : `Starts at ${new Date(source.siteTurn.until).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'})}`,
         detail: source.siteTurn.scanning
-          ? `Workspaces scan ${source.siteTurn.site} one at a time; this scan starts automatically 30 min after that one ends.`
+          ? `Workspaces scan ${source.siteTurn.site} one at a time; this scan starts automatically 30 min after that one ends. Scan now starts it right away.`
           : `30 min after “${source.siteTurn.workspace}” finished scanning ${source.siteTurn.site}. Scan now starts it right away.`,
       };
     if (source.blocker?.stop?.retryExhausted)
@@ -1054,7 +1054,7 @@ export function automationSourcesPanel(host, api, {refresh, notice, ask}) {
     form.dataset.sourceId = source.url;
     form.innerHTML = `<div class="source-editor-main">
 <label>Name<input name="name" required maxlength="120"></label>
-<label data-recipe-terms>Search terms<input name="terms" maxlength="500" placeholder="Backend Engineer, .NET, Platform Engineer" spellcheck="false"><small>Comma-separated, up to 5. Each term is its own search on this site.</small></label></div>
+<label data-recipe-terms>Search terms<input name="terms" maxlength="900" placeholder="Backend Engineer, .NET, Platform Engineer" spellcheck="false"><small>Comma-separated, up to 10. Each term is its own search on this site.</small></label></div>
 <details class="source-advanced"><summary>Advanced: search recipe and instructions</summary>
 <div class="source-editor-section">
 <label class="source-editor-wide">Search method <small class="source-recipe-legend"></small><select name="method"></select><small data-method-help>The trial round learns this by itself. A recipe written here is verified in the next scan.</small></label>
