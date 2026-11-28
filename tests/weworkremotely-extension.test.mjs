@@ -140,6 +140,13 @@ test('no cards, a card without one listing link, or a listing page leave the gen
   assert.equal(weWorkRemotelyResults(similar), null);
 });
 
+test('a search the page counts as 0 results is one empty, complete page', (t) => {
+  const empty = weWorkRemotelyResults(collect(t, page({cards: [], count: '0'})));
+  assert.deepEqual(empty.listings, []);
+  assert.equal(empty.pagination.length, 1);
+  assert.equal(empty.pagination[0].text, '1 of 1');
+});
+
 test('only weworkremotely.com is matched and it reads in the browser with its search', () => {
   assert.equal(isWeWorkRemotelyUrl(results), true);
   assert.equal(isWeWorkRemotelyUrl('https://www.weworkremotely.com/'), true);

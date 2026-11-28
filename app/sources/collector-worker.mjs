@@ -472,10 +472,16 @@ export async function collectSourcePage(
         (a, b) => a + b,
         0,
       ),
-      capped =
-        visitedPages.length >= SCAN_SEARCH_PAGES ||
-        newListings >= SCAN_SEARCH_LISTINGS ||
-        search.collector.knownPages?.length >= 2;
+      // Which limit ended the search; the completion word stays 'end' either way.
+      stoppedBy =
+        visitedPages.length >= SCAN_SEARCH_PAGES
+          ? 'page_cap'
+          : newListings >= SCAN_SEARCH_LISTINGS
+            ? 'listing_cap'
+            : search.collector.knownPages?.length >= 2
+              ? 'known_pages'
+              : null,
+      capped = Boolean(stoppedBy);
     search.collector = {
       ...search.collector,
       nextUrl: capped ? null : page.nextUrl,
@@ -483,6 +489,7 @@ export async function collectSourcePage(
       visitedPages,
     };
     if (page.complete || capped) {
+      search.stoppedBy = page.complete ? 'last_page' : stoppedBy;
       if (!search.pendingUrls.length) {
         search.status = 'completed';
         search.completion = 'end';

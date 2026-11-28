@@ -8,6 +8,18 @@ export function shortcutIndex(event, mac) {
   return match ? Number(match[1]) - 1 : -1;
 }
 
+// Two initials: a lone capital such as İ reads as a lowercase i or an info icon at avatar size.
+export function initials(title) {
+  const words = String(title ?? '')
+    .split(/\s+/)
+    .filter((word) => /\p{L}|\p{N}/u.test(word));
+  return words
+    .slice(0, 2)
+    .map((word) => [...word.replace(/^[^\p{L}\p{N}]+/u, '')][0] ?? '')
+    .join('')
+    .toLocaleUpperCase('en-GB');
+}
+
 export function orderWorkspaces(workspaces, order) {
   const rank = new Map(order.map((id, index) => [id, index]));
   return [...workspaces].sort(
@@ -112,7 +124,7 @@ export function workspaceSwitcher(select) {
       current = list.find((item) => item.id === select.value);
     trigger.disabled = select.disabled;
     label.textContent = current?.title ?? 'Select a workspace';
-    avatar.textContent = current?.title?.slice(0, 1).toLocaleUpperCase('en-GB') ?? '↻';
+    avatar.textContent = current ? initials(current.title) : '↻';
     menu.replaceChildren();
     for (const [index, item] of list.entries()) {
       const row = document.createElement('button'),
@@ -127,7 +139,7 @@ export function workspaceSwitcher(select) {
       row.setAttribute('aria-current', String(item.id === select.value));
       icon.className = 'workspace-switcher-avatar';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = item.title.slice(0, 1).toLocaleUpperCase('en-GB');
+      icon.textContent = initials(item.title);
       copy.textContent = item.title;
       hint.className = 'workspace-switcher-hint';
       hint.textContent = index < LIMIT ? `${modifier}${index + 1}` : '';

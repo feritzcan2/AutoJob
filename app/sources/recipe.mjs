@@ -129,7 +129,22 @@ export function normalizeSourceRecipe(input) {
       input.terms.length > RECIPE_TERM_LIMIT
     )
       throw Error(`Search terms: 1–${RECIPE_TERM_LIMIT} items required`);
-    recipe.terms = [...new Set(input.terms.map((term) => boundedText(term, 'Search term', 80)))];
+    // An address that already quotes {query} would quote a quoted term twice,
+    // which some sites read as an empty phrase and then any of the words.
+    const quoted =
+      recipe.entry.kind === 'url_template' &&
+      [recipe.entry.template, ...(recipe.entry.variants ?? []).map((v) => v.template)].every(
+        (template) => /(?:"|%22)\{query\}(?:"|%22)/i.test(template),
+      );
+    recipe.terms = [
+      ...new Set(
+        input.terms.map((term) => {
+          const text = boundedText(term, 'Search term', 80),
+            inner = text.match(/^"(.*)"$/)?.[1]?.trim();
+          return quoted && inner ? inner : text;
+        }),
+      ),
+    ];
     if (recipe.entry.kind === 'url_template' && !hasQueryPlaceholder(recipe.entry.template))
       throw Error('For search terms, the URL template must contain the {query} placeholder');
   }

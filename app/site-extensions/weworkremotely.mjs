@@ -70,7 +70,19 @@ function listingUrl(hrefs, base) {
 // are none (a page still loading, a changed layout) or the page is a listing
 // with similar listings below it; the generic reader then handles the page.
 export function weWorkRemotelyResults(raw) {
-  if (!raw?.cards?.length || !isWeWorkRemotelyUrl(raw.url) || !raw.toolbar) return null;
+  if (!isWeWorkRemotelyUrl(raw?.url) || !raw.toolbar) return null;
+  // A search the page itself counts as 0 results holds no listings; otherwise
+  // the generic reader would offer its site links as cards. Checked live
+  // 2026-11-28: "senior c# developer", Past Week.
+  if (!raw.cards?.length)
+    return raw.total === '0'
+      ? {
+          listings: [],
+          pagination: [
+            {text: '1 of 1', url: raw.url, current: true, disabled: false, kind: 'link'},
+          ],
+        }
+      : null;
   const listings = new Map();
   for (const card of raw.cards) {
     const url = listingUrl(card.hrefs ?? [], raw.url);

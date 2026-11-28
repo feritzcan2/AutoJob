@@ -120,7 +120,17 @@ export function scanWorkSummary(run) {
   return {
     activeSearchId: work.activeSearchId,
     searches: work.searches.map(
-      ({id, label, url, status, pendingUrls, processedUrls, pageProgress, completion}) => ({
+      ({
+        id,
+        label,
+        url,
+        status,
+        pendingUrls,
+        processedUrls,
+        pageProgress,
+        completion,
+        stoppedBy,
+      }) => ({
         id,
         label,
         ...(url ? {url} : {}),
@@ -129,6 +139,7 @@ export function scanWorkSummary(run) {
         processedCount: processedUrls.length,
         pageProgress,
         completion,
+        ...(stoppedBy ? {stoppedBy} : {}),
       }),
     ),
     queue: scanQueue(run),

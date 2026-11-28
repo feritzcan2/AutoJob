@@ -176,6 +176,23 @@ test('recipes are validated as data: placeholders, form fields and pagination ki
   );
 });
 
+test('a term is not quoted again by an address that quotes {query}', () => {
+  const quoted = 'https://jobs.test/api?q=%22{query}%22&sort=new',
+    terms = ['"backend engineer"', '"c# developer"', 'plain'];
+  assert.deepEqual(
+    normalizeSourceRecipe({entry: {kind: 'url_template', template: quoted}, terms}).terms,
+    ['backend engineer', 'c# developer', 'plain'],
+  );
+  assert.deepEqual(
+    normalizeSourceRecipe({
+      entry: {kind: 'url_template', template: 'https://jobs.test/?q={query}'},
+      terms,
+    }).terms,
+    terms,
+    'an address that does not quote {query} keeps the quoted phrase',
+  );
+});
+
 test('scan outcomes verify, tolerate barriers and mark a recipe stale after two failures', () => {
   const url = 'https://board.test/jobs/search?q=ops',
     replay = {
