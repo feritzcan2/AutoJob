@@ -204,11 +204,21 @@ export function searchLearning(a, url) {
 // and a quote inside ("\"software engineer\" .NET") left the phrase unclosed.
 const quotedPlaceholder = /(%22|")$/i;
 const unquoted = (value) => value.replace(/["“”]/g, '').replace(/\s+/g, ' ').trim();
+// A dot in a path segment reads as a file extension or a dot segment, so sites
+// that route searches by path answered "Senior .NET Developer" with a 404 or a
+// redirect away while "Senior NET Developer" searched (StepStone, Naukri
+// 2026-11-30). In the path a dot separates words; parameters keep it.
+const pathValue = (value) => value.replace(/\./g, ' ').replace(/\s+/g, ' ').trim();
 export function replayUrl(template, values) {
   const filled = template.replace(placeholderPattern, (_, key, offset) => {
-    const value = values[key] ?? '';
+    const value = values[key] ?? '',
+      before = template.slice(0, offset);
     return encodeURIComponent(
-      quotedPlaceholder.test(template.slice(0, offset)) ? unquoted(value) : value,
+      quotedPlaceholder.test(before)
+        ? unquoted(value)
+        : /[?#]/.test(before)
+          ? value
+          : pathValue(value),
     );
   });
   const url = new URL(filled);

@@ -57,6 +57,15 @@ export function replayScanWork(scan, searches) {
       work.searches.find((s) => s.status !== 'completed')?.id ?? work.activeSearchId;
   return {...scan, complete: false, pendingUrls: pendingScanUrls(work), work};
 }
+// A saved search that never opened a page and whose address the recipe no
+// longer produces (a changed way of writing a term) gives way to the current
+// address, which replayScanWork adds; started and completed searches stay.
+export function dropUnstartedReplaySearches(scan, searches) {
+  if (!scan?.work || !searches || searches.length < 2) return scan;
+  const current = new Set(searches.map((s) => s.url)),
+    started = new Set(scan.work.searches.filter((s) => s.processedUrls.length).map((s) => s.url));
+  return dropRecipeSearches(scan, (url) => !current.has(url) && !started.has(url));
+}
 export function pendingScanUrls(work) {
   return [...new Set(work.searches.flatMap((s) => s.pendingUrls))];
 }

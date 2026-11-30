@@ -3,6 +3,7 @@ import {taskRecordIds, recordScoredInTask} from '../../records/task-scope.mjs';
 import {CONVERSATION_WORKER} from '../../workspaces/conversation.mjs';
 import {
   activeSearch,
+  dropUnstartedReplaySearches,
   replayScanWork,
   validateWorkCompletion,
   scanStats,
@@ -86,8 +87,12 @@ export const runMethods = {
             : null;
       const savedScan =
         kind === 'run' && task.sourceUrl && !task.recordId && !collectorRun(a, {...task, kind})
-          ? (replayScanWork(resumable && !resumable.complete ? resumable : null, replaySearches) ??
-            resumable)
+          ? (replayScanWork(
+              resumable && !resumable.complete
+                ? dropUnstartedReplaySearches(resumable, replaySearches)
+                : null,
+              replaySearches,
+            ) ?? resumable)
           : resumable;
       const pageProgress =
         savedScan?.work && savedScan !== resumable

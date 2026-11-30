@@ -17,7 +17,7 @@ import {
   jevListingItem,
 } from '../app/sources/recipe.mjs';
 import {sourceScanScope, sourceJudgementScope} from '../app/sources/scan.mjs';
-import {replayScanWork} from '../app/sources/scan-work.mjs';
+import {replayScanWork, dropUnstartedReplaySearches} from '../app/sources/scan-work.mjs';
 import {automationTemplate, planInput} from '../app/templates/catalog.mjs';
 
 const source = 'https://board.test/jobs';
@@ -149,6 +149,14 @@ test('recipes are validated as data: placeholders, form fields and pagination ki
     replayUrl(template, {query: '"AI governance"'}),
     'https://board.test/jobs/search?q=%22AI+governance%22&sort=date',
     'an unquoted placeholder keeps the term as written',
+  );
+  assert.equal(
+    replayUrl('https://board.test/jobs/{query}/in-{location}?sort=date&kw={query}', {
+      query: 'Senior .NET Developer',
+      location: 'St. Gallen',
+    }),
+    'https://board.test/jobs/Senior%20NET%20Developer/in-St%20Gallen?sort=date&kw=Senior+.NET+Developer',
+    'a dot in a path segment separates words; a parameter keeps it',
   );
   assert.equal(
     recipeReplay(normalizeSourceRecipe({entry: {kind: 'discovery'}}), {query: 'x'}),
@@ -1663,6 +1671,55 @@ test('a saved single-search scan gains the recipe searches it is missing', () =>
     replayScanWork(resumed, searches).work.searches.length,
     3,
     'held searches are not added twice',
+  );
+});
+
+test('a resumed scan replaces unstarted searches whose address the recipe no longer writes', () => {
+  const search = (id, url, status, processedUrls = []) => ({
+    id,
+    label: id,
+    url,
+    status,
+    pendingUrls: [],
+    processedUrls,
+    pageProgress: null,
+    plan: null,
+  });
+  const saved = {
+    complete: false,
+    pendingUrls: [],
+    work: {
+      activeSearchId: 'replay-3',
+      counted: true,
+      searches: [
+        search('replay-1', 'https://b.test/jobs/a', 'completed', ['https://b.test/jobs/a']),
+        search('replay-2', 'https://b.test/jobs/Senior%20.NET', 'completed', ['x']),
+        search('replay-3', 'https://b.test/jobs/remote/Senior%20.NET', 'pending'),
+        search('replay-4', 'https://b.test/jobs/remote/b', 'pending'),
+      ],
+    },
+  };
+  const current = [
+    'https://b.test/jobs/a',
+    'https://b.test/jobs/Senior%20NET',
+    'https://b.test/jobs/remote/Senior%20NET',
+    'https://b.test/jobs/remote/b',
+  ].map((url) => ({term: null, url}));
+  const resumed = replayScanWork(dropUnstartedReplaySearches(saved, current), current);
+  assert.deepEqual(
+    resumed.work.searches.map((s) => [s.id, s.url, s.status]),
+    [
+      ['replay-1', 'https://b.test/jobs/a', 'completed'],
+      ['replay-2', 'https://b.test/jobs/Senior%20.NET', 'completed'],
+      ['replay-4', 'https://b.test/jobs/remote/b', 'pending'],
+      ['replay-2b', 'https://b.test/jobs/Senior%20NET', 'pending'],
+      ['replay-3', 'https://b.test/jobs/remote/Senior%20NET', 'pending'],
+    ],
+  );
+  assert.equal(
+    resumed.work.activeSearchId,
+    'replay-4',
+    'the scan goes on with a searchable address',
   );
 });
 
