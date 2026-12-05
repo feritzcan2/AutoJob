@@ -15,6 +15,7 @@ import {
   enqueueRecordOperation,
   recordOperationError,
   dispatchRecordOperations,
+  recordOperationState,
 } from '../app/records/operations.mjs';
 import {recordOperationStatus, recordActivityAt} from '../src/record-operation-status.js';
 import {symlinkSkip} from './helpers/symlinks.mjs';
@@ -85,8 +86,9 @@ function fixture(t, template = 'job-search', {onRunFinished} = {}) {
   return {store, db, id: a.id, item, runtime, launches, flow, finish, prepare};
 }
 
-// A stopped preparation is retried as a direct execution: there is no draft step.
-for (const kind of ['prepare', 'execute', 'verify'])
+// A stopped preparation is retried as a direct execution: there is no draft
+// step. A send with an uncertain outcome is sent again: verification is off.
+for (const kind of ['prepare', 'execute', 'uncertain send'])
   test(`retry after a stopped ${kind} offers the follow-up operation and disappears while queued`, async (t) => {
     const f = fixture(t);
     let item = f.item;
@@ -94,18 +96,17 @@ for (const kind of ['prepare', 'execute', 'verify'])
     await f.runtime.runRecord(
       f.id,
       item.id,
-      kind === 'verify' ? 'execute' : kind,
+      kind === 'uncertain send' ? 'execute' : kind,
       kind === 'prepare' ? {} : {direct: true},
     );
     await settle();
     const run = f.launches.at(-1);
-    if (kind === 'verify') f.db.reserve(f.id, run.id, item.id);
+    if (kind === 'uncertain send') f.db.reserve(f.id, run.id, item.id);
     await f.finish(run, 'failed');
     const retry = f.db.snapshot(f.id).results.find((r) => r.id === item.id)
       .recordAction.retryOperation;
-    const expected = kind === 'prepare' ? 'execute' : kind;
-    assert.equal(retry.kind, expected);
-    assert.equal(retry.direct, expected === 'execute');
+    assert.equal(retry.kind, 'execute');
+    assert.equal(retry.direct, true);
     assert.equal(retry.disabled, false);
     assert.equal(retry.review, false);
     await f.runtime.runRecord(f.id, item.id, retry.kind, retry.direct ? {direct: true} : {});
@@ -145,7 +146,7 @@ test('template labels, operation instructions and success criteria round-trip th
       copy = reusableTemplate(template);
     assert.equal(copy.recordOperations.execute.label, label);
     assert.equal(copy.recordOperations.prepare.effect, 'prepare');
-    assert.equal(copy.recordOperations.verify.effect, 'read');
+    assert.equal(copy.recordOperations.verify, undefined);
     assert.deepEqual(copy.recordOperations, template.recordOperations);
     assert.equal(template.workflow[0].effect, 'read');
   }
@@ -153,7 +154,7 @@ test('template labels, operation instructions and success criteria round-trip th
     ...automationTemplate('custom'),
     recordOperations: false,
   }).recordOperations;
-  for (const kind of ['prepare', 'execute', 'verify']) assert.equal(readOnly[kind], false);
+  for (const kind of ['prepare', 'execute']) assert.equal(readOnly[kind], false);
   assert.equal(readOnly.score.kind, 'score', 'scoring stays available without outgoing operations');
   assert.equal(
     reusableTemplate({...automationTemplate('custom'), recordOperations: {execute: false}})
@@ -325,8 +326,9 @@ test('skipping or marking a record applied closes its tabs', async (t) => {
   assert.deepEqual(calls.at(-1).options.runIds, [prepareRun]);
 });
 
-// An uncertain submission the user confirms in the outcome question ends the
-// record as "Mark applied" does; "not submitted" keeps the page for a resend.
+// An outcome question saved by an earlier version still resolves the record:
+// a confirmed submission ends it as "Mark applied" does; "not submitted"
+// keeps the page for a resend.
 test('confirming an uncertain submission closes the record tabs', async (t) => {
   const calls = [],
     f = fixture(t, 'job-search', {onRunFinished: (id, run, options) => calls.push({run, options})});
@@ -436,7 +438,7 @@ test('changed proposals do not invalidate a queued execute; the running execute 
   assert.equal(f.db.reserve(f.id, run.id, f.item.id).proposal, 'Another changed proposal');
 });
 
-test('an interrupted send becomes uncertain; verification is read-only and survives disabled schedules', async (t) => {
+test('an interrupted send becomes uncertain and is sent again; verification is turned off', async (t) => {
   const f = fixture(t),
     prepared = await f.prepare();
   await f.runtime.runRecord(f.id, f.item.id, 'execute', {digest: prepared.digest});
@@ -445,19 +447,31 @@ test('an interrupted send becomes uncertain; verification is read-only and survi
   f.db.reserve(f.id, run.id, f.item.id);
   await f.runtime.finish(f.id, 'interrupted', 'Connection lost', run.workerId);
   assert.equal(f.db.result(f.id, f.item.id).status, 'uncertain');
-  assert.equal(f.db.snapshot(f.id).results[0].recordAction.operation.kind, 'verify');
-  f.db.put({...f.db.get(f.id), status: 'paused', reviewedRevision: null, trial: null, endAt: 1});
-  await f.runtime.runRecord(f.id, f.item.id, 'verify');
+  assert.equal(f.db.snapshot(f.id).results[0].recordAction.operation.kind, 'execute');
+  await assert.rejects(f.runtime.runRecord(f.id, f.item.id, 'verify'), /does not support/);
+  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
   await settle();
-  const verify = f.launches.at(-1);
-  assert.throws(() => f.db.reserve(f.id, verify.id, f.item.id));
-  f.db.observe(f.id, verify.id, f.item.url, 'Already submitted');
-  f.db.resolve(f.id, verify.id, f.item.id, {
+  const again = f.launches.at(-1);
+  assert.equal(again.recordOperation, 'execute');
+  f.db.observe(f.id, again.id, f.item.url, 'Thank you');
+  // The earlier attempt does not count as this run's submission.
+  assert.throws(
+    () =>
+      f.db.resolve(f.id, again.id, f.item.id, {
+        status: 'completed',
+        evidence: 'Thank you',
+        url: f.item.url,
+      }),
+    /No submission was reserved/,
+  );
+  f.db.reserve(f.id, again.id, f.item.id);
+  f.db.observe(f.id, again.id, f.item.url, 'Thank you');
+  f.db.resolve(f.id, again.id, f.item.id, {
     status: 'completed',
-    evidence: 'Already submitted',
+    evidence: 'Thank you',
     url: f.item.url,
   });
-  await f.finish(verify);
+  await f.finish(again);
   assert.equal(f.db.result(f.id, f.item.id).status, 'completed');
 });
 
@@ -764,6 +778,24 @@ test('automatic execution is independent of source completion, and prepare mode 
 });
 
 // Saves records for open questions, before the workspace starts work on its own.
+// A send whose result is unclear stops as a technical error. The app asks the
+// user nothing, and the record waits to be sent again.
+async function assertTechnicalStop(f, item, run) {
+  const {recordOperationStatus, recordWaitsOnUser} =
+    await import('../src/record-operation-status.js');
+  await f.runtime.finish(f.id, 'blocked', 'Stopped', run.workerId);
+  await settle();
+  assert.deepEqual(
+    (f.db.get(f.id).questions ?? []).filter((q) => q.recordId === item.id && q.answer == null),
+    [],
+  );
+  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
+  assert.equal(row.status, 'uncertain');
+  assert.equal(row.recordAction.lastTask.blocker.category, 'technical');
+  assert.equal(recordOperationStatus(row).label, 'Technical error');
+  assert.equal(recordWaitsOnUser(row), null);
+}
+
 function waitingRecords(f, count) {
   const run = f.db.begin(f.id, 'run'),
     ids = [];
@@ -1018,17 +1050,18 @@ test(
   },
 );
 
-test('a verify that ends without portal proof keeps the record uncertain and asks the applicant for the outcome once', async (t) => {
+test('a resend that ends without portal proof keeps the record uncertain and reports a technical error', async (t) => {
   const f = fixture(t);
   await f.prepare();
   await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
   await settle();
   const execute = f.launches.at(-1);
   f.db.reserve(f.id, execute.id, f.item.id);
-  await f.runtime.finish(f.id, 'blocked', 'Upload rejected', execute.workerId);
-  await f.runtime.runRecord(f.id, f.item.id, 'verify');
+  await f.runtime.finish(f.id, 'interrupted', 'Upload rejected', execute.workerId);
+  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
   await settle();
   const verify = f.launches.at(-1);
+  f.db.reserve(f.id, verify.id, f.item.id);
   const browser = {
     call: async () => ({
       content: [
@@ -1053,21 +1086,7 @@ test('a verify that ends without portal proof keeps the record uncertain and ask
       userAction: 'Check your email for a confirmation',
     },
   });
-  const launches = f.launches.length;
-  await f.runtime.finish(f.id, 'blocked', 'Form boş, onay sayfası yok.', verify.workerId);
-  await settle();
-  // The app asks the applicant once per record; the record stays uncertain
-  // until they answer.
-  const open = (f.db.get(f.id).questions ?? []).filter((q) => q.answer == null);
-  assert.equal(open.length, 1);
-  assert.equal(open[0].outcome, true);
-  assert.equal(open[0].recordId, f.item.id);
-  assert.deepEqual(open[0].fields, [OUTCOME_FIELD]);
-  assert.equal(f.db.result(f.id, f.item.id).status, 'uncertain');
-  assert.equal(f.launches.length, launches);
-  f.db.answerQuestion(f.id, open[0].id, {[OUTCOME_FIELD.id]: OUTCOME_FIELD.options[1]});
-  assert.equal(f.db.result(f.id, f.item.id).status, 'prepared');
-  assert.equal(f.db.result(f.id, f.item.id).notSubmitted.kind, 'user');
+  await assertTechnicalStop(f, f.item, verify);
 });
 
 test('Jev document upload uses the current record tab and observed upload ID', async () => {
@@ -1208,8 +1227,8 @@ test('repeating a queued request wakes a worker and more preparation work starts
   const f = fixture(t);
   const {enqueueRecordOperation} = await import('../app/records/operations.mjs');
   f.runtime.workers.setEnabled(f.id, 'main', false);
-  // A rejected request (verify on a record that is not uncertain) wakes nobody.
-  await assert.rejects(f.runtime.runRecord(f.id, f.item.id, 'verify'), /uncertain outcome/);
+  // A rejected request (verification is turned off) wakes nobody.
+  await assert.rejects(f.runtime.runRecord(f.id, f.item.id, 'verify'), /does not support/);
   assert.equal(f.runtime.workers.get(f.id, 'main').enabled, false);
   const pending = enqueueRecordOperation(f.runtime, f.id, f.item.id, 'prepare');
   f.runtime.workers.setEnabled(f.id, 'main', false);
@@ -1442,7 +1461,7 @@ test('stopping a direct request ends its task; a later answer starts a fresh dir
   assert.equal(next.recordId, f.item.id);
 });
 
-test('uncertain direct execution cannot be retried as another submission', async (t) => {
+test('uncertain direct execution is sent again as another submission', async (t) => {
   const f = fixture(t);
   await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
   await settle();
@@ -1457,15 +1476,47 @@ test('uncertain direct execution cannot be retried as another submission', async
   f.db.reserve(f.id, run.id, f.item.id);
   await f.runtime.finish(f.id, 'interrupted', 'Connection lost', run.workerId);
   assert.equal(f.db.result(f.id, f.item.id).status, 'uncertain');
-  await assert.rejects(
-    f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true}),
-    /cannot be submitted again/,
-  );
+  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
+  await settle();
+  const again = f.launches.at(-1);
+  assert.notEqual(again.id, run.id);
+  assert.equal(again.recordOperation, 'execute');
+  assert.equal(f.db.reserve(f.id, again.id, f.item.id).reserved, true);
   assert.equal(f.db.snapshot(f.id).results[0].recordAction.directOperation, null);
 });
 
+// A submit the form rejected for a missing required answer leaves the record
+// uncertain; the user's answer continues the application, not a verification.
+test('answering the question of a rejected submit applies again instead of verifying', async (t) => {
+  const f = fixture(t);
+  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  f.db.reserve(f.id, run.id, f.item.id);
+  const question = f.db.askQuestion(
+    f.id,
+    {recordId: f.item.id, text: 'The form requires an export-control answer.'},
+    {runId: run.id},
+  );
+  await f.runtime.finish(f.id, 'blocked', 'Missing entry for required field', run.workerId);
+  await settle();
+  assert.equal(f.db.result(f.id, f.item.id).status, 'uncertain');
+  // The open record question stands in for the outcome question.
+  assert.deepEqual(
+    (f.db.get(f.id).questions ?? []).filter((q) => q.answer == null).map((q) => q.id),
+    [question.id],
+  );
+  await f.runtime.answer(f.id, question.id, 'No');
+  await settle();
+  const next = f.launches.at(-1);
+  assert.notEqual(next.id, run.id);
+  assert.equal(next.recordOperation, 'execute');
+  assert.equal(next.recordId, f.item.id);
+  assert.equal(f.db.reserve(f.id, next.id, f.item.id).reserved, true);
+});
+
 // A record stuck on an unverified submit can be skipped from its question; the
-// skip remembers the uncertainty, so Restore never reopens a new submission.
+// skip remembers the uncertainty, and Restore brings it back as uncertain.
 test('an uncertain record can be skipped and restores as uncertain', async (t) => {
   const f = fixture(t);
   await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
@@ -1493,9 +1544,9 @@ test('an uncertain record can be skipped and restores as uncertain', async (t) =
   const restored = f.runtime.restoreRecord(f.id, f.item.id);
   assert.equal(restored.status, 'uncertain');
   assert.equal(restored.skippedFrom, undefined);
-  await assert.rejects(
-    f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true}),
-    /cannot be submitted again/,
+  assert.equal(
+    (await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true})).recordOperation,
+    'execute',
   );
 });
 
@@ -1625,287 +1676,6 @@ for (const template of ['job-search', 'housing', 'appointment', 'custom'])
     assert.equal(f.db.reserve(f.id, run.id, f.item.id).alreadyReserved, true);
   });
 
-for (const template of ['job-search', 'housing', 'appointment'])
-  test(`${template}: positive not-submitted proof resumes the authorized record in a separate execution`, async (t) => {
-    const f = fixture(t, template);
-    await f.prepare();
-    await f.runtime.runRecord(f.id, f.item.id, 'execute');
-    await settle();
-    const execute = f.launches.at(-1);
-    f.db.reserve(f.id, execute.id, f.item.id);
-    await f.runtime.finish(f.id, 'blocked', 'Upload interrupted', execute.workerId);
-    await f.runtime.runRecord(f.id, f.item.id, 'verify');
-    await settle();
-    const verify = f.launches.at(-1);
-    const quote = `${f.item.url} — Draft`,
-      page = {url: f.item.url, text: quote};
-    f.db.observe(f.id, verify.id, page.url, quote);
-    const result = f.db.resolve(
-      f.id,
-      verify.id,
-      f.item.id,
-      {
-        status: 'not_submitted',
-        url: page.url,
-        evidence: quote,
-        notSubmittedProof: {kind: 'draft', quote, recordEvidence: f.item.url},
-      },
-      page,
-    );
-    assert.equal(result.status, 'prepared');
-    assert.equal(result.notSubmitted.attemptRunId, execute.id);
-    assert.equal(f.db.run(verify.id).actionId, null);
-    assert.throws(() => f.db.reserve(f.id, verify.id, f.item.id));
-    await f.finish(verify);
-    await f.runtime.tick();
-    await settle();
-    const resumed = f.launches.at(-1);
-    assert.notEqual(resumed.id, verify.id);
-    assert.equal(resumed.recordOperation, 'execute');
-    assert.equal(resumed.recordId, f.item.id);
-    assert.equal(resumed.request.direct, true);
-    assert.equal(resumed.request.digest, undefined);
-    assert.equal(f.db.reserve(f.id, resumed.id, f.item.id).reserved, true);
-  });
-
-test('absence of confirmation, stale identity and foreign site cannot release uncertainty', async (t) => {
-  const f = fixture(t),
-    draft = await f.prepare();
-  await f.runtime.runRecord(f.id, f.item.id, 'execute', {digest: draft.digest});
-  await settle();
-  const execute = f.launches.at(-1);
-  f.db.reserve(f.id, execute.id, f.item.id);
-  await f.runtime.finish(f.id, 'blocked', 'Unknown outcome', execute.workerId);
-  await f.runtime.runRecord(f.id, f.item.id, 'verify');
-  await settle();
-  const verify = f.launches.at(-1);
-  for (const [quote, identity, url, loading] of [
-    [
-      `${f.item.url} My Experience. Upload a file. No success confirmation.`,
-      f.item.url,
-      f.item.url,
-      false,
-    ],
-    ['https://example.test/other — Draft', 'https://example.test/other', f.item.url, false],
-    [`${f.item.url} — Draft`, f.item.url, 'https://foreign.test/', false],
-    [`${f.item.url} — Draft`, f.item.url, f.item.url, true],
-  ]) {
-    f.db.observe(f.id, verify.id, url, quote);
-    assert.throws(() =>
-      f.db.resolve(
-        f.id,
-        verify.id,
-        f.item.id,
-        {
-          status: 'not_submitted',
-          url,
-          evidence: quote,
-          notSubmittedProof: {kind: 'draft', quote, recordEvidence: identity},
-        },
-        {url, text: quote, readiness: {loading}},
-      ),
-    );
-    assert.equal(f.db.result(f.id, f.item.id).status, 'uncertain');
-  }
-});
-
-for (const change of ['proposal', 'revision', 'stop'])
-  test(`not-submitted recovery does not revive authority after ${change}`, async (t) => {
-    const f = fixture(t),
-      draft = await f.prepare();
-    await f.runtime.runRecord(f.id, f.item.id, 'execute', {digest: draft.digest});
-    await settle();
-    const execute = f.launches.at(-1);
-    f.db.reserve(f.id, execute.id, f.item.id);
-    await f.runtime.finish(f.id, 'blocked', 'Unknown outcome', execute.workerId);
-    await f.runtime.runRecord(f.id, f.item.id, 'verify');
-    await settle();
-    const verify = f.launches.at(-1),
-      quote = `${f.item.url} — Draft`;
-    f.db.observe(f.id, verify.id, f.item.url, quote);
-    f.db.resolve(
-      f.id,
-      verify.id,
-      f.item.id,
-      {
-        status: 'not_submitted',
-        url: f.item.url,
-        evidence: quote,
-        notSubmittedProof: {kind: 'draft', quote, recordEvidence: f.item.url},
-      },
-      {url: f.item.url, text: quote},
-    );
-    await f.finish(verify);
-    const before = f.launches.length;
-    if (change === 'proposal')
-      f.db.putResult({
-        ...f.db.result(f.id, f.item.id),
-        digest: 'changed',
-        proposal: 'Changed commitment',
-      });
-    if (change === 'revision') f.db.put({...f.db.get(f.id), revision: f.db.get(f.id).revision + 1});
-    if (change === 'stop') await f.runtime.pause(f.id);
-    await f.runtime.tick();
-    await settle();
-    assert.equal(f.launches.length, before);
-    assert.equal(f.db.result(f.id, f.item.id).status, 'prepared');
-  });
-
-test('not-submitted tool rechecks the live page and does not trust an earlier draft snapshot', async (t) => {
-  const f = fixture(t),
-    draft = await f.prepare();
-  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
-  await settle();
-  const execute = f.launches.at(-1);
-  f.db.reserve(f.id, execute.id, f.item.id);
-  await f.runtime.finish(f.id, 'blocked', 'Unknown outcome', execute.workerId);
-  await f.runtime.runRecord(f.id, f.item.id, 'verify');
-  await settle();
-  const verify = f.launches.at(-1);
-  const quote = `${f.item.url} — Draft`;
-  let text = quote;
-  const browser = {
-    call: async () => ({
-      content: [{type: 'text', text: `### Page\n- Page URL: ${f.item.url}\n${text}`}],
-    }),
-  };
-  const flow = automationWorkflow({
-    db: f.db,
-    run: verify,
-    signal: {aborted: false},
-    browser,
-    report: (...args) => f.runtime.report(...args),
-  });
-  let observed = await flow.call(f.id, verify.id, 'browser_read', {});
-  const args = {
-    itemId: f.item.id,
-    status: 'not_submitted',
-    url: f.item.url,
-    evidence: quote,
-    notSubmittedProof: {
-      snapshotId: observed.snapshot.id,
-      kind: 'draft',
-      quote,
-      recordEvidence: f.item.url,
-    },
-  };
-  text = `${f.item.url} — Submitted`;
-  const rejected = await flow.call(f.id, verify.id, 'record_automation_outcome', args);
-  assert.equal(rejected.status, 'evidence_rejected');
-  assert.equal(rejected.saved, false);
-  assert.match(rejected.error, /draft/);
-  assert.ok(rejected.snapshot.id);
-  assert.notEqual(rejected.snapshot.id, observed.snapshot.id);
-  assert.equal(f.db.result(f.id, f.item.id).status, 'uncertain');
-  text = quote;
-  args.notSubmittedProof.snapshotId = rejected.snapshot.id;
-  assert.equal(
-    (await flow.call(f.id, verify.id, 'record_automation_outcome', args)).status,
-    'prepared',
-  );
-  await f.finish(verify);
-  await f.runtime.tick();
-  await settle();
-  assert.equal(f.launches.at(-1).request.direct, true);
-});
-
-test('verify outcome defaults itemId and url to the assigned record and the observed page', async (t) => {
-  const f = fixture(t);
-  await f.prepare();
-  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
-  await settle();
-  const execute = f.launches.at(-1);
-  f.db.reserve(f.id, execute.id, f.item.id);
-  await f.runtime.finish(f.id, 'blocked', 'Unknown outcome', execute.workerId);
-  await f.runtime.runRecord(f.id, f.item.id, 'verify');
-  await settle();
-  const verify = f.launches.at(-1);
-  const browser = {
-    call: async () => ({
-      content: [
-        {type: 'text', text: `Page URL: ${f.item.url}\nYour application has been submitted`},
-      ],
-    }),
-  };
-  const flow = automationWorkflow({
-    db: f.db,
-    run: verify,
-    signal: {aborted: false},
-    browser,
-    report: (...args) => f.runtime.report(...args),
-  });
-  await assert.rejects(
-    flow.call(f.id, verify.id, 'record_automation_outcome', {
-      status: 'completed',
-      evidence: 'Confirmation shown',
-    }),
-    /Observe the results page/,
-  );
-  await flow.call(f.id, verify.id, 'browser_read', {});
-  const saved = await flow.call(f.id, verify.id, 'record_automation_outcome', {
-    status: 'completed',
-    evidence: 'Confirmation shown',
-  });
-  assert.equal(saved.status, 'completed');
-  assert.equal(saved.proofUrl, f.item.url);
-});
-
-test('Jev multiline portal status accepts a paraphrased description without another attempt', async (t) => {
-  const f = fixture(t);
-  await f.prepare();
-  const title = 'Sr. Intelligence Software Engineer (Remote, DEU)',
-    code = 'R30035';
-  f.db.putResult({...f.db.result(f.id, f.item.id), title: `${title} — CrowdStrike ${code}`});
-  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
-  await settle();
-  const execute = f.launches.at(-1);
-  f.db.reserve(f.id, execute.id, f.item.id);
-  await f.runtime.finish(f.id, 'blocked', 'Unknown outcome', execute.workerId);
-  await f.runtime.runRecord(f.id, f.item.id, 'verify');
-  await settle();
-  const verify = f.launches.at(-1);
-  const quote = `${title}\n${code}\nNot Submitted`;
-  const browser = {
-    call: async () => ({
-      content: [
-        {
-          type: 'text',
-          text: `Page URL: ${f.item.url}\n${JSON.stringify({browser: 'Jev Chrome', url: f.item.url, text: `My Applications\n${quote}\nCreated on September 30, 2026`})}`,
-        },
-      ],
-    }),
-  };
-  const flow = automationWorkflow({
-    db: f.db,
-    run: verify,
-    signal: {aborted: false},
-    browser,
-    report: (...args) => f.runtime.report(...args),
-  });
-  const observed = await flow.call(f.id, verify.id, 'browser_read', {});
-  const args = {
-    itemId: f.item.id,
-    status: 'not_submitted',
-    url: f.item.url,
-    evidence: quote,
-    notSubmittedProof: {
-      snapshotId: observed.snapshot.id,
-      kind: 'draft',
-      quote: quote.replaceAll('\n', ' — '),
-      recordEvidence: code,
-    },
-  };
-  const saved = await flow.call(f.id, verify.id, 'record_automation_outcome', args);
-  assert.equal(saved.status, 'prepared');
-  assert.equal(saved.notSubmitted.quote, quote.replaceAll('\n', ' — '));
-  assert.equal(f.db.run(verify.id).actionId, null);
-  await f.finish(verify);
-  await f.runtime.tick();
-  await settle();
-  assert.equal(f.launches.at(-1).recordOperation, 'execute');
-  assert.equal(f.launches.at(-1).request.direct, true);
-});
-
 test('a high fit score cannot authorize automatic execution with unmet or unknown mandatory conditions', async (t) => {
   const f = fixture(t),
     prepared = await f.prepare();
@@ -1950,7 +1720,7 @@ test('a high fit score cannot authorize automatic execution with unmet or unknow
   await f.finish(run, 'blocked');
 });
 
-test('starting workers cannot recreate a cancelled automatic execution queue; explicit execute remains available', async (t) => {
+test('a stop holds an automatic execution until the workspace starts again; explicit execute releases it', async (t) => {
   const f = fixture(t);
   f.db.put({...f.db.get(f.id), mode: 'auto'});
   f.db.putResult({
@@ -1966,52 +1736,71 @@ test('starting workers cannot recreate a cancelled automatic execution queue; ex
   assert.equal(task.request.manual, false);
   assert.equal(task.request.direct, true);
   await f.runtime.pause(f.id);
-  assert.equal(f.runtime.queue.get(f.id, task.id).state, 'cancelled');
-  assert.equal(f.runtime.queue.get(f.id, task.id).stopRequested, true);
-  f.db.enable(f.id);
+  assert.equal(f.runtime.queue.get(f.id, task.id).state, 'pending');
+  assert.equal(f.runtime.queue.get(f.id, task.id).heldByStop, true);
   await dispatchRecordOperations(f.runtime, f.id);
   await settle();
-  assert.equal(f.launches.length, 0);
+  assert.equal(f.launches.length, 0, 'A stopped workspace does not start a held application');
   assert.equal(
-    f.runtime.queue.list(f.id, {states: ['pending']}).filter((t) => t.recordOperation).length,
-    0,
-  );
-  f.db.putResult({...f.item, updatedAt: f.item.updatedAt + 1});
-  await dispatchRecordOperations(f.runtime, f.id);
-  await settle();
-  assert.equal(
-    f.launches.length,
-    0,
-    'A later score or cell update cannot revoke the explicit cancellation',
+    recordOperationState(f.db, f.id, f.db.result(f.id, f.item.id)).task.heldByStop,
+    true,
   );
   await f.runtime.runRecord(f.id, f.item.id, 'execute');
   await settle();
-  assert.equal(f.launches.at(-1).recordOperation, 'execute');
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.launches.at(-1).taskId, task.id);
   assert.equal(f.launches.at(-1).request.manual, true);
 });
 
-for (const oldSource of ['https://example.test/list/', 'https://removed.test/jobs'])
-  test(`stale source ${oldSource} cannot schedule preparation on worker start`, async (t) => {
-    const f = fixture(t);
-    f.db.put({...f.db.get(f.id), mode: 'auto', sourceSettings: {[source]: {mode: 'observe'}}});
-    f.db.putResult({...f.item, sourceUrl: oldSource});
-    f.db.enable(f.id);
-    await dispatchRecordOperations(f.runtime, f.id);
-    await settle();
-    assert.equal(f.launches.length, 0);
-    assert.match(
-      recordOperationError(f.db.get(f.id), f.db.result(f.id, f.item.id), 'prepare'),
-      /find-only/,
-    );
-    // Explicit manual preparation is still authorized for the selected record.
-    assert.equal(
-      recordOperationError(f.db.get(f.id), f.db.result(f.id, f.item.id), 'prepare', {manual: true}),
-      null,
-    );
+test('queueing existing records when Find and apply is turned on brings back cancelled applications', async (t) => {
+  const f = fixture(t);
+  f.db.put({...f.db.get(f.id), mode: 'auto'});
+  f.db.putResult({
+    ...f.db.result(f.id, f.item.id),
+    assessment: {
+      score: 95,
+      scoringVersion: 4,
+      revision: f.db.get(f.id).revision,
+      eligibility: 'verified',
+    },
   });
+  const task = enqueueRecordOperation(f.runtime, f.id, f.item.id, 'execute', {manual: false});
+  f.runtime.queue.put({...f.runtime.queue.get(f.id, task.id), stopRequested: true});
+  f.runtime.queue.finish(f.id, task.id, 'cancelled', 'Run stopped');
+  f.db.enable(f.id);
+  await dispatchRecordOperations(f.runtime, f.id);
+  await settle();
+  assert.equal(f.launches.length, 0, 'A cancelled application stays cancelled by default');
+  f.db.put({...f.db.get(f.id), autoApplyRequeuedAt: Date.now() + 1});
+  f.runtime.automaticRecordScans?.clear();
+  await dispatchRecordOperations(f.runtime, f.id);
+  await settle();
+  assert.equal(f.launches.length, 1);
+  assert.notEqual(f.launches.at(-1).taskId, task.id);
+  assert.equal(f.launches.at(-1).request.manual, false);
+});
 
-// The user learns the outcome outside the app (confirmation mail): one action
-// completes the record, closes its open questions and blocks any resend.
+test('a held automatic execution continues once the workspace starts again', async (t) => {
+  const f = fixture(t);
+  f.db.put({...f.db.get(f.id), mode: 'auto'});
+  f.db.putResult({
+    ...f.db.result(f.id, f.item.id),
+    assessment: {
+      score: 95,
+      scoringVersion: 4,
+      revision: f.db.get(f.id).revision,
+      eligibility: 'verified',
+    },
+  });
+  const task = enqueueRecordOperation(f.runtime, f.id, f.item.id, 'execute', {manual: false});
+  await f.runtime.pause(f.id);
+  f.db.enable(f.id);
+  await dispatchRecordOperations(f.runtime, f.id);
+  await settle();
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.launches.at(-1).taskId, task.id);
+  assert.equal(f.launches.at(-1).request.manual, false);
+});
 test('a user can mark a found, prepared or uncertain record as submitted', async (t) => {
   const f = fixture(t);
   const prepared = await f.prepare();
@@ -2223,7 +2012,7 @@ test('autocomplete text alone asks for the option with exactly that label', asyn
   ]);
 });
 
-test('a CAPTCHA after the submit click asks the user to solve it before reporting the outcome', async (t) => {
+test('a CAPTCHA after the submit click is reported as a technical error', async (t) => {
   const f = fixture(t);
   const item = await f.prepare();
   await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
@@ -2282,16 +2071,10 @@ test('a CAPTCHA after the submit click asks the user to solve it before reportin
       userAction: 'Solve the CAPTCHA on the open tab',
     },
   });
-  const question = f.db.get(f.id).questions.find((q) => q.recordId === item.id && q.outcome);
-  assert.match(question.text, /Solve it/);
-  assert.equal(
-    question.fields[0].label,
-    'After solving the verification: was this record submitted?',
-  );
+  await assertTechnicalStop(f, item, run);
 });
 
-test('a code sent by email after the submit click asks the user to enter it', async (t) => {
-  const {recordOperationStatus} = await import('../src/record-operation-status.js');
+test('a code sent by email after the submit click is reported as a technical error', async (t) => {
   const f = fixture(t);
   const item = await f.prepare();
   await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
@@ -2334,73 +2117,7 @@ test('a code sent by email after the submit click asks the user to enter it', as
       userAction: 'Enter the code on the open tab',
     },
   });
-  const question = f.db.get(f.id).questions.find((q) => q.recordId === item.id && q.outcome);
-  assert.equal(question.code, true);
-  assert.match(question.text, /Enter the code/);
-  assert.equal(question.fields[0].label, 'After entering the code: was this record submitted?');
-  assert.equal(recordOperationStatus({recordAction: {question}}).label, 'Code to enter');
-});
-
-test('a CAPTCHA that renders after the submit result still marks the record as a CAPTCHA to solve', async (t) => {
-  const {recordOperationStatus} = await import('../src/record-operation-status.js');
-  const f = fixture(t);
-  const item = await f.prepare();
-  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
-  await settle();
-  const run = f.launches.at(-1);
-  f.db.reserve(f.id, run.id, item.id);
-  let clicked = false,
-    late = false;
-  const browser = {
-    currentUrl: async () => item.url,
-    call: async (_id, name) => {
-      if (name === 'browser_click') clicked = true;
-      const page = {
-        url: item.url,
-        text: clicked ? 'Job Application\nSending' : 'Job Application',
-        ...(late ? {verification: {state: 'required', evidence: 'hCaptcha checkbox'}} : {}),
-        fillFields: [{fieldId: 'f1'}],
-        clickTargets: [{targetId: 'e1', label: 'Submit application'}],
-      };
-      return {
-        jevPage: page,
-        content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
-        action: {executed: true},
-      };
-    },
-  };
-  const flow = automationWorkflow({
-    db: f.db,
-    run,
-    signal: new AbortController().signal,
-    submitSettleMs: 0,
-    browser,
-    report: (...args) => f.runtime.report(...args),
-  });
-  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
-  const result = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
-  assert.equal(result.submission.verification, undefined);
-  late = true;
-  await flow.call(f.id, run.id, 'browser_read', {});
-  await flow.call(f.id, run.id, 'record_automation_outcome', {
-    status: 'uncertain',
-    evidence: 'A CAPTCHA appeared after the click.',
-    url: item.url,
-  });
-  await flow.call(f.id, run.id, 'finish_automation_run', {
-    status: 'blocked',
-    summary: 'Submitted once; a CAPTCHA is shown.',
-    blocker: {
-      category: 'verification',
-      reason: 'A CAPTCHA appeared after the submit click.',
-      userAction: 'Solve the CAPTCHA on the open tab',
-    },
-  });
-  const question = f.db.get(f.id).questions.find((q) => q.recordId === item.id && q.outcome);
-  assert.equal(question.verification, true);
-  assert.match(question.text, /Solve it/);
-  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
-  assert.equal(recordOperationStatus(row).label, 'CAPTCHA to solve');
+  await assertTechnicalStop(f, item, run);
 });
 
 test('a blocked application needs a short blocker, which the record card shows instead of the summary', async (t) => {

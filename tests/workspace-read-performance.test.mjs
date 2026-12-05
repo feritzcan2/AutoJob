@@ -123,11 +123,7 @@ test('task projections omit checkpoints before returning rows and resume reads r
     };
   for (let n = 0; n < 25; n++)
     queue.put({id: 'finished-' + n, workspaceId: id, state: 'completed', ...checkpoint});
-  for (const [n, flag] of [
-    'resumeSourceAfterAnswer',
-    'resumeRecordAfterAnswer',
-    'resumeRecordAfterVerification',
-  ].entries())
+  for (const [n, flag] of ['resumeSourceAfterAnswer', 'resumeRecordAfterAnswer'].entries())
     queue.put({id: 'resume-' + n, workspaceId: id, state: 'blocked', [flag]: true, ...checkpoint});
   queue.put({
     id: 'foreign',
@@ -158,20 +154,20 @@ test('task projections omit checkpoints before returning rows and resume reads r
   );
   assert.deepEqual(
     queue.list(id, {summary: true, states: ['blocked'], limit: 2}).map((t) => t.id),
-    ['resume-2', 'resume-1'],
+    ['resume-1', 'resume-0'],
   );
   assert.deepEqual(queue.list(id, {summary: true, states: []}), []);
   const resuming = queue.resumptions(id);
   assert.deepEqual(
     resuming.map((t) => t.id),
-    ['resume-0', 'resume-1', 'resume-2'],
+    ['resume-0', 'resume-1'],
   );
   for (const task of resuming) assert.deepEqual(task.scanPlan, checkpoint.scanPlan);
   core.db.exec('SAVEPOINT resume_change');
   queue.put({...resuming[0], resumeSourceAfterAnswer: false});
-  assert.equal(queue.resumptions(id).length, 2);
+  assert.equal(queue.resumptions(id).length, 1);
   core.db.exec('ROLLBACK TO resume_change; RELEASE resume_change');
-  assert.equal(queue.resumptions(id).length, 3);
+  assert.equal(queue.resumptions(id).length, 2);
 });
 
 test('source recovery inspection reads a workspace once when no recovery changes it', (t) => {

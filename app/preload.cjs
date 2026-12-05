@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('jobloop', {
   reviseCoverLetter: (id, question, feedback) =>
     invoke('cover-letter-revise', id, question, feedback),
   setCoverLetterAutoApprove: (id, value) => invoke('cover-letter-auto-approve', id, value),
+  setCoverLetterFile: (id, file) => invoke('cover-letter-file', id, file),
   automationSourceStop: (id, url) => invoke('automation-source-stop', id, url),
   workspaces: () => invoke('workspaces'),
   workspaceStart: (id, options) => invoke('workspace-start', id, options),

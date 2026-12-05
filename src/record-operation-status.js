@@ -2,7 +2,6 @@ const running = {
   score: 'Scoring',
   prepare: 'Preparing',
   execute: 'Applying',
-  verify: 'Verifying',
   cover_letter: 'Writing cover letter',
   contacts: 'LinkedIn contacts',
 };
@@ -10,7 +9,6 @@ const queued = {
   score: 'Scoring queued',
   prepare: 'Preparation queued',
   execute: 'Application queued',
-  verify: 'Verification queued',
   cover_letter: 'Cover letter queued',
   contacts: 'Contact task queued',
 };
@@ -83,13 +81,15 @@ export function recordOperationStatus(record) {
         tone: 'queued',
         detail: task.retryAt
           ? `Waiting for a site access wait; resumes after ${new Date(task.retryAt).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'})}.`
-          : task.waitingForAnswers
-            ? `Automatic applications wait while ${task.waitingForAnswers} or more applications await your answer; this one starts once you answer some.`
-            : task.waitingForApplication
-              ? 'Waiting for the current application to finish; applications run one at a time.'
-              : task.manual
-                ? 'The first free agent will take this record.'
-                : 'Waiting for an available agent.',
+          : task.heldByStop
+            ? 'The workspace is stopped; this application continues when you start it.'
+            : task.waitingForAnswers
+              ? `Automatic applications wait while ${task.waitingForAnswers} or more applications await your answer; this one starts once you answer some.`
+              : task.waitingForApplication
+                ? 'Waiting for the current application to finish; applications run one at a time.'
+                : task.manual
+                  ? 'The first free agent will take this record.'
+                  : 'Waiting for an available agent.',
         active: true,
       };
     if (task.state === 'reported')
@@ -110,12 +110,14 @@ export function recordOperationStatus(record) {
   }
   if (
     lastTask &&
-    lastTask.kind !== 'verify' &&
     lastTask.at >= Math.max(record.updatedAt, record.verifiedAt ?? 0) &&
-    !['completed', 'uncertain', 'executing', 'dismissed'].includes(record.status)
+    !['completed', 'executing', 'dismissed'].includes(record.status)
   ) {
+    // A send whose result could not be confirmed failed or was blocked with a
+    // technical blocker; the card names that blocker either way.
     const label =
-      (lastTask.state === 'blocked' && blockerLabels[lastTask.blocker?.category]) ||
+      ((lastTask.state === 'blocked' || record.status === 'uncertain') &&
+        blockerLabels[lastTask.blocker?.category]) ||
       {
         blocked: 'Operation blocked',
         failed: 'Operation failed',
@@ -163,7 +165,7 @@ export function activeRecordOperations(snapshot) {
     seen.add(run.id);
     counts.set(run.recordOperation, (counts.get(run.recordOperation) ?? 0) + count);
   }
-  return ['execute', 'prepare', 'score', 'verify']
+  return ['execute', 'prepare', 'score']
     .filter((kind) => counts.has(kind))
     .map((kind) => ({
       kind,
@@ -195,10 +197,10 @@ export function recordProblem(record) {
     };
   if (!progress && record.status === 'uncertain')
     return {
-      label: 'Outcome needs verification',
+      label: 'Outcome unclear',
       reason:
         summary ||
-        'It is unclear whether the action was completed. Verify the outcome or mark it yourself.',
+        'It is unclear whether the action was completed. Send it again or mark it yourself.',
     };
   return null;
 }
@@ -213,7 +215,8 @@ const userBlockers = new Set([
   'verification',
   'email_only',
 ]);
-// A record problem that waits on the user: one of those blockers, or an outcome to verify.
+// A record problem that waits on the user: one of those blockers, or an unclear
+// outcome without a blocker.
 export function recordWaitsOnUser(record) {
   const problem = recordProblem(record);
   if (!problem) return null;

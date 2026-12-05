@@ -180,14 +180,16 @@ test('source reset retries failed tab closes without falsely reporting cleanup c
   );
 });
 
-test('finished tabs in an existing Chrome stay as blank spares that the next task reuses', async () => {
-  // Chrome restores a minimized window when a tab is added; reusing a spare adds none.
+function spareFixture(ids, windowState) {
   const browser = new JevBrowser('/unused', {connection: 'existing'}),
-    closed = [],
-    ids = ['stuck', 'first', 'second', 'third'];
+    closed = [];
   browser.opening = Promise.resolve({});
   browser.browser = {isConnected: () => true};
-  browser.transport = {owned: new Set(ids), forget: (id) => browser.transport.owned.delete(id)};
+  browser.transport = {
+    owned: new Set(ids),
+    forget: (id) => browser.transport.owned.delete(id),
+    windowStateOf: async () => windowState,
+  };
   browser.persistTabs = async () => {};
   for (const id of ids) {
     let url = `https://example.test/${id}`,
@@ -215,6 +217,13 @@ test('finished tabs in an existing Chrome stay as blank spares that the next tas
     browser.automationTabs.set(id, 'record:' + id);
     browser.urlHashes.set(id, hash(url));
   }
+  return {browser, closed};
+}
+
+test('finished tabs in a minimized Chrome window stay as blank spares that the next task reuses', async () => {
+  // Chrome restores a minimized window when a tab is added; reusing a spare adds none.
+  const ids = ['stuck', 'first', 'second', 'third'],
+    {browser, closed} = spareFixture(ids, 'minimized');
   assert.deepEqual(await browser.closeFinishedAutomationRunTabs(['finished'], 'workspace'), {
     closed: ids,
     retained: [],
@@ -232,4 +241,18 @@ test('finished tabs in an existing Chrome stay as blank spares that the next tas
   assert.equal(reused.observed, undefined);
   assert.equal(browser.takeSpareTab().id, 'second');
   assert.equal(browser.takeSpareTab(), null);
+});
+
+test('finished tabs in a visible Chrome window close instead of staying blank', async () => {
+  const {browser, closed} = spareFixture(['earlier', 'finished-tab'], 'normal');
+  // A spare left from a time the window was minimized closes as well.
+  browser.automationRuns.delete('earlier');
+  browser.spareTabs.add('earlier');
+  assert.deepEqual(await browser.closeFinishedAutomationRunTabs(['finished'], 'workspace'), {
+    closed: ['finished-tab'],
+    retained: [],
+  });
+  assert.deepEqual(closed.sort(), ['earlier', 'finished-tab']);
+  assert.deepEqual([...browser.spareTabs], []);
+  assert.equal(browser.tabs.size, 0);
 });

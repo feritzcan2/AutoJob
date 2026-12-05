@@ -16,8 +16,9 @@ Chrome was away still happens, and also closes stopped applications after 3 h â€
 Chrome error tabs, when a workspace is deleted (`resetCandidate(id, {closeTabs: true})`),
 and on quit (`browser.close({closeTabs: true})`; a killed app closes nothing, its tabs are
 restored on the next connection of that workspace). Finished tabs
-become blank spares (at most 2 per workspace) instead of closing, so a minimized
-window stays minimized.
+become blank spares (at most 2 per workspace) instead of closing only while the Jev
+window is minimized, so it stays minimized; in a visible window they close, and any
+earlier spares close with them.
 
 ## 1. Run the audit
 
@@ -64,7 +65,7 @@ origin + path. Events:
   (a non-disposable page), `close_failed`
 - `finish_deferred` â€” the close pass was skipped (Jev busy, not opened, disconnected); nothing retries it
 - `spare` (navigated to about:blank for reuse), `closed` with `reason`:
-  `run_finished`, `record_closed`, `source_reset`, `agent`, `error_tab`, `user`,
+  `run_finished`, `record_closed`, `source_reset`, `spare` (a spare closed because the window is visible), `agent`, `error_tab`, `user`,
   `outside` (user, site or Chrome closed it)
 - `disconnected`, `quit` (tabs closed on app quit; `failed` ids)
 

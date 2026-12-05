@@ -17,8 +17,8 @@ export const questionFieldsSchema = {
     },
   },
 };
-// Asked by the app when a verify task ends without portal proof. The
-// user knows the outcome; the chosen option resolves the record.
+// Asked by earlier versions when a send ended without portal proof. Open
+// questions of that kind can still be answered; the option resolves the record.
 export const OUTCOME_FIELD = {
   id: 'outcome',
   type: 'select',

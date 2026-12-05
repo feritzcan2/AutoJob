@@ -1,6 +1,11 @@
 import {taskHasRecord, batchScoring} from '../records/task-scope.mjs';
 import {jevTokenTotal, runTokenUsage} from '../agents/run-token-usage.mjs';
-import {loadScoringDocuments, loadUserCoverLetters, scoringSources} from '../scoring/profile.mjs';
+import {
+  loadScoringDocuments,
+  loadUserCoverLetters,
+  scoringSources,
+  workspaceDocumentText,
+} from '../scoring/profile.mjs';
 import {jevCriteria} from '../jev/triage.mjs';
 import {reviewJevBatch} from '../jev/review.mjs';
 import {readJevBrief} from '../jev/brief.mjs';
@@ -230,6 +235,11 @@ export function automationWorkflow({
     agentDecides: decideByAgent,
   });
   const rechecked = new Set();
+  // The text of the user's cover letter for every application, for a text box.
+  const fixedCoverLetterText = (a) =>
+    a.coverLetterFile && workspace
+      ? workspaceDocumentText(workspace, a.coverLetterFile).catch(() => null)
+      : null;
   let calls = Promise.resolve();
   let attemptedUrl = run.resumeContext?.url ?? run.sourceUrl;
   const browserError = (error) => {
@@ -359,22 +369,6 @@ export function automationWorkflow({
         (await callBrowser(id, 'browser_snapshot', {}, run.id, {completeSnapshot: true})),
       observation = pageObservation(response);
     lastVerification = response.jevPage?.verification ?? null;
-    // A CAPTCHA that renders after the submit click stopped that submission too.
-    if (lastVerification?.state === 'required') {
-      const active = db.run(run.id);
-      if (
-        active?.submission &&
-        !active.submission.verification &&
-        active.submission.outcome !== 'confirmed'
-      )
-        db.putRun({
-          ...active,
-          submission: {
-            ...active.submission,
-            verification: String(lastVerification.evidence ?? 'CAPTCHA'),
-          },
-        });
-    }
     if (response.siteWait) {
       noteSiteWait(response);
       const saved = db.get(id),
@@ -625,7 +619,7 @@ export function automationWorkflow({
                 'For this source, get the CLI data with collect_source_page; review only the returned Jev task.',
               );
             if (
-              ['score', 'verify'].includes(active.recordOperation) &&
+              active.recordOperation === 'score' &&
               !['collect_details', 'classify_results'].includes(operation)
             )
               throw Error('This record task can only read and pre-assess.');
@@ -1807,6 +1801,7 @@ export function automationWorkflow({
           active.recordOperation === 'execute' &&
           coverLetterStep(a, active.recordId, active.coverLetterFields, {
             wait: Boolean(active.coverLetterWait),
+            fixedText: await fixedCoverLetterText(a),
           });
         if (coverLetter) throw Error(coverLetter);
         result = db.reserve(id, run.id, args.itemId);
@@ -1826,27 +1821,7 @@ export function automationWorkflow({
           result = db.closeRecord(id, run.id, args.itemId, args, snapshots.current);
           break;
         }
-        let page, fresh;
-        if (args.status === 'not_submitted') {
-          const previous = snapshots.get(args.notSubmittedProof?.snapshotId);
-          if (previous.url !== args.url)
-            throw Error('The evidence address does not match the current page');
-          fresh = await inspect();
-          page = snapshots.get(fresh.snapshot.id);
-        }
-        try {
-          result = db.resolve(id, run.id, args.itemId, args, page);
-        } catch (error) {
-          if (!fresh) throw error;
-          return {
-            ...fresh,
-            status: 'evidence_rejected',
-            saved: false,
-            error: error.message,
-            message:
-              'Evidence not accepted; the record was not changed. Use the returned current page and snapshot.id. Copy the quote verbatim from the visible text; do not add separators or partial text.',
-          };
-        }
+        result = db.resolve(id, run.id, args.itemId, args);
         break;
       }
       case 'browser_open': {
@@ -1920,10 +1895,17 @@ export function automationWorkflow({
           const current = db.run(run.id),
             fields = mergeCoverLetterFields(current.coverLetterFields, coverFields);
           db.putRun({...current, coverLetterFields: fields});
-          const step = coverLetterStep(db.get(id), active.recordId, fields, {
-            wait: Boolean(current.coverLetterWait),
-          });
-          if (step) result = {...result, coverLetter: step};
+          const fixedText = await fixedCoverLetterText(db.get(id)),
+            step = coverLetterStep(db.get(id), active.recordId, fields, {
+              wait: Boolean(current.coverLetterWait),
+              fixedText,
+            });
+          if (step)
+            result = {
+              ...result,
+              coverLetter: step,
+              ...(fixedText ? {coverLetterText: fixedText} : {}),
+            };
         }
         break;
       }
@@ -2070,7 +2052,15 @@ export function automationWorkflow({
               : {...(await inspect({research})), action: response.action};
           break;
         }
-        await inspect({research});
+        // A click reads the page first: the submit gate judges its label and
+        // the confirmation against fresh text. Other actions use the refs of
+        // the agent's last observation; the page is read once, after them.
+        if (args.operation === 'click') await inspect({research});
+        else {
+          const url = await browser.currentUrl(id);
+          if (research) researchUrl(url);
+          else webUrl(url);
+        }
         const parameters = {element: 'Observed target', target: args.ref};
         let operation;
         if (args.operation === 'click') operation = 'browser_click';

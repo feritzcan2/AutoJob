@@ -8,7 +8,6 @@ import {
 import {scanCheckpoint} from '../sources/automation-scan.mjs';
 import {sourceScan} from '../sources/scan-issues.mjs';
 import {validateLoginQuestion, LOGGED_IN_FIELD} from './login-question.mjs';
-import {OUTCOME_FIELD} from './question-forms.mjs';
 import {sourceStop} from './stop.mjs';
 import {holdForTechnicalRetry} from './recovery.mjs';
 import {searchLearning, searchLearningSummary} from '../sources/search-learning.mjs';
@@ -30,7 +29,7 @@ export function finishAutomationRun({
 }) {
   const status = args.status;
   // Checked first: a refused finish must not leave questions or stops behind.
-  const blocker = active.recordOperation ? recordBlocker(status, args.blocker) : null;
+  let blocker = active.recordOperation ? recordBlocker(status, args.blocker) : null;
   if (collecting && status === 'completed' && !active.scan?.complete)
     throw Error(
       'CLI pages and the Jev/agent review are not finished; continue with collect_source_page.',
@@ -118,51 +117,22 @@ export function finishAutomationRun({
       loginAsked = true;
     }
   }
-  // An execute or verify that ends without portal proof leaves the record
-  // uncertain, and most portals never show a draft state. The user knows the
-  // outcome (confirmation mail, portal account); the app asks once and applies it.
+  // An execute that ends without portal proof leaves the record uncertain.
+  // The app does not ask the user for the outcome: it reports a technical
+  // error and the record can be sent again.
   if (
     ['blocked', 'failed'].includes(status) &&
-    ['execute', 'verify'].includes(active.recordOperation) &&
+    active.recordOperation === 'execute' &&
     active.recordId &&
     !loginAsked
   ) {
-    const item = db.result(id, active.recordId),
-      uncertain =
-        item.status === 'uncertain' || (item.status === 'executing' && active.actionId === item.id);
-    // A CAPTCHA after the submit click: the user must act first, so say so up front.
-    const challenge = Boolean(db.run(run.id)?.submission?.verification),
-      // A code sent to the user's email or phone after the submit click.
-      code = !challenge && blocker?.category === 'needs_code';
-    if (
-      uncertain &&
-      !(automation.questions ?? []).some((q) => q.recordId === item.id && q.answer == null)
-    )
-      db.askQuestion(
-        id,
-        {
-          text: challenge
-            ? `${item.title ?? item.url}: a verification (CAPTCHA) appeared on the page after submitting. Solve it in the open tab in Chrome. Then choose "${OUTCOME_FIELD.options[0]}" if a confirmation message appears, or "${OUTCOME_FIELD.options[1]}" if the form is still there.\nAgent note: ${String(args.summary ?? '').slice(0, 1500)}`
-            : code
-              ? `${item.title ?? item.url}: the site sent a security code to your email or phone after submitting. Enter the code in the open tab in Chrome. Then choose "${OUTCOME_FIELD.options[0]}" if a confirmation message appears, or "${OUTCOME_FIELD.options[1]}" if the form is still there.\nAgent note: ${String(args.summary ?? '').slice(0, 1500)}`
-              : `The submission result for ${item.title ?? item.url} could not be verified.\nAgent note: ${String(args.summary ?? '').slice(0, 1500)}`,
-          recordId: item.id,
-          fields: [
-            challenge
-              ? {
-                  ...OUTCOME_FIELD,
-                  label: 'After solving the verification: was this record submitted?',
-                }
-              : code
-                ? {...OUTCOME_FIELD, label: 'After entering the code: was this record submitted?'}
-                : OUTCOME_FIELD,
-          ],
-          outcome: true,
-          ...(challenge ? {verification: true} : {}),
-          ...(code ? {code: true} : {}),
-        },
-        {runId: run.id},
-      );
+    const item = db.result(id, active.recordId);
+    if (item.status === 'uncertain' || (item.status === 'executing' && active.actionId === item.id))
+      blocker = {
+        category: 'technical',
+        reason: 'The submission result could not be confirmed.',
+        userAction: 'Send it again or mark it yourself',
+      };
   }
   if (
     status === 'completed' &&

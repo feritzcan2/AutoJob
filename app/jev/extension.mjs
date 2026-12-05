@@ -408,6 +408,10 @@ export class JevExtensionTransport {
     const {tab} = await this.control('tabs.get', {tabId: entry.tabId});
     return tab.windowId;
   }
+  async windowStateOf(targetId) {
+    const {window} = await this.control('windows.get', {windowId: await this.windowOf(targetId)});
+    return window.state ?? 'normal';
+  }
   // Page.bringToFront through chrome.debugger neither reliably selects the tab
   // nor raises its window; the tabs and windows APIs do both.
   async activate(targetId) {

@@ -5,12 +5,18 @@ import {mkdir} from 'node:fs/promises';
 import {JevBrowser} from '../jev/browser.mjs';
 import {jevTools} from '../jev/tools.mjs';
 import {pressBrowserTarget} from './target.mjs';
+import {APPLY_LANE, CONTACTS_LANE} from './site-access.mjs';
+import {setTimeout as pause} from 'node:timers/promises';
 
 // One browser step holds the workspace queue, so every worker of the workspace
 // waits behind it. A step past this bound is cancelled; one that ignores the
 // cancellation drops the Chrome connection so the queue moves on.
 const STEP_MS = 5 * 60000,
   STEP_GRACE_MS = 15000;
+// Steps of application and contact tasks go ahead of waiting scan steps. They
+// come one per agent turn, so scans still get the browser between them, while
+// each form field no longer waits behind scan page loads.
+const PRIORITY_LANES = new Set([APPLY_LANE, CONTACTS_LANE]);
 
 // Every workspace uses one Jev-managed Chrome connection shared by its workers.
 export class BrowserTools {
@@ -20,7 +26,9 @@ export class BrowserTools {
     this.stepMs = STEP_MS;
     this.stepGraceMs = STEP_GRACE_MS;
     this.clients = new Map();
+    // Per workspace: a promise that settles when its queue is empty.
     this.operations = new Map();
+    this.queues = new Map();
     this.connectionKeys = new Map();
     this.connections = new BrowserConnections({
       connect: async (id) => {
@@ -122,25 +130,87 @@ export class BrowserTools {
     return jevTools;
   }
   async call(candidateId, name, args, sessionId, options) {
+    const pacedUrl = await this.paceBeforeQueue(candidateId, name, args, options);
     return this.enqueue(candidateId, (signal) =>
-      this.performCall(candidateId, name, args, sessionId, options, signal),
+      this.performCall(
+        candidateId,
+        name,
+        args,
+        sessionId,
+        pacedUrl ? {...options, pacedUrl} : options,
+        signal,
+      ),
     );
   }
-  async enqueue(candidateId, run, {checkActive = true} = {}) {
-    const previous = this.operations.get(candidateId) ?? Promise.resolve();
-    const operation = previous
-      .catch(() => {})
-      .then(() => {
-        if (checkActive && this.isActive && !this.isActive())
-          throw Error('The worker session has closed.');
-        return this.bounded(candidateId, run);
-      });
-    this.operations.set(candidateId, operation);
+  // A page open waits for its site's pace before it queues, so the other
+  // workers of the workspace do not wait through that gap. Returns the address
+  // whose slot was taken; Jev then skips its own pace for that navigation.
+  // An address already open in a tab may not navigate at all and is paced by
+  // Jev if it does.
+  async paceBeforeQueue(candidateId, name, args, options = {}) {
+    if (name !== 'browser_open_page' || !args?.url || options.automationResumeRecord) return null;
+    const client = this.clients.get(candidateId)?.client;
+    let url;
     try {
-      return await operation;
-    } finally {
-      if (this.operations.get(candidateId) === operation) this.operations.delete(candidateId);
+      url = new URL(args.url).toString();
+    } catch {
+      return null;
     }
+    const access = client?.siteAccessFor?.(this.siteLane);
+    if (
+      !access?.pace ||
+      access.status?.(url)?.waiting ||
+      [...(client.tabs?.values() ?? [])].some((s) => !s.page.isClosed() && s.page.url() === url)
+    )
+      return null;
+    const gap = access.pace(url);
+    if (gap > 0) await pause(gap, undefined, this.signal ? {signal: this.signal} : undefined);
+    return url;
+  }
+  async enqueue(candidateId, run, {checkActive = true} = {}) {
+    let queue = this.queues.get(candidateId);
+    if (!queue) {
+      queue = {waiting: [], running: false};
+      queue.idle = new Promise((resolve) => (queue.drained = resolve));
+      this.queues.set(candidateId, queue);
+      this.operations.set(candidateId, queue.idle);
+    }
+    const urgent = PRIORITY_LANES.has(this.siteLane);
+    const result = new Promise((resolve, reject) => {
+      const step = {
+        urgent,
+        resolve,
+        reject,
+        start: () => {
+          if (checkActive && this.isActive && !this.isActive())
+            throw Error('The worker session has closed.');
+          return this.bounded(candidateId, run);
+        },
+      };
+      // An urgent step goes behind the urgent steps already waiting, ahead of
+      // the first ordinary one; each lane keeps its own order.
+      const at = urgent ? queue.waiting.findIndex((s) => !s.urgent) : -1;
+      if (at < 0) queue.waiting.push(step);
+      else queue.waiting.splice(at, 0, step);
+    });
+    void this.drain(candidateId, queue);
+    return result;
+  }
+  async drain(candidateId, queue) {
+    if (queue.running) return;
+    queue.running = true;
+    while (queue.waiting.length) {
+      const step = queue.waiting.shift();
+      try {
+        step.resolve(await step.start());
+      } catch (error) {
+        step.reject(error);
+      }
+    }
+    queue.running = false;
+    this.queues.delete(candidateId);
+    this.operations.delete(candidateId);
+    queue.drained();
   }
   async bounded(candidateId, run) {
     const step = new AbortController(),
@@ -192,6 +262,7 @@ export class BrowserTools {
       automationPreferredTabId,
       automationFreshTab,
       automationResumeRecord,
+      pacedUrl,
     } = {},
     stepSignal,
   ) {
@@ -247,6 +318,7 @@ export class BrowserTools {
         ...(automationPreferredTabId ? {automationPreferredTabId} : {}),
         ...(automationFreshTab ? {automationFreshTab: true} : {}),
         ...(automationResumeRecord ? {automationResumeRecord: true} : {}),
+        ...(pacedUrl ? {pacedUrl} : {}),
       });
     } catch (error) {
       if (

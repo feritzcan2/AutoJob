@@ -794,3 +794,15 @@ test('a verification waits only for the Chrome profile that met it; a rate limit
   assert.ok(irem.status(url).waiting);
   db.close();
 });
+
+test('a navigation paced before the browser queue still keeps the minimum spacing', () => {
+  let now = 1000;
+  const gate = new SiteAccess(new DatabaseSync(':memory:'), {now: () => now});
+  assert.equal(gate.spacing('https://www.example.org/a'), 0);
+  gate.navigated('https://example.org/a');
+  now += 3000;
+  assert.equal(gate.spacing('https://example.org/b'), 5000);
+  assert.equal(gate.forLane('apply').spacing('https://example.org/b'), 5000);
+  now += 5000;
+  assert.equal(gate.spacing('https://example.org/b'), 0);
+});

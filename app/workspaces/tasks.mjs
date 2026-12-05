@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 const parse = (row) => (row ? JSON.parse(row.data) : null);
 const active = ['running', 'reported', 'paused'];
 const awaitingResume =
-  "json_extract(data,'$.resumeSourceAfterAnswer') OR json_extract(data,'$.resumeRecordAfterAnswer') OR json_extract(data,'$.resumeRecordAfterVerification')";
+  "json_extract(data,'$.resumeSourceAfterAnswer') OR json_extract(data,'$.resumeRecordAfterAnswer')";
 export class WorkspaceTasks {
   constructor(workspaces) {
     this.workspaces = workspaces;

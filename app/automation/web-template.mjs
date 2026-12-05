@@ -775,20 +775,27 @@ export class WebTasks extends TaskRuns {
     if (this.pausing.has(id)) return this.pausing.get(id);
     // Revoke queued work before releasing any worker slot. Manual tasks can
     // normally run in a paused workspace, but cannot cross an explicit stop.
+    // Applications are the exception: queued ones stay queued, held until the
+    // workspace starts again, and a running one is queued again once it stops.
+    const heldRuns = new Set();
     this.queue.atomic(() => {
       this.db.pause(id, status);
       for (const task of this.queue.list(id)) {
-        if (
-          task.resumeRecordAfterVerification ||
-          task.resumeRecordAfterAnswer ||
-          task.resumeSourceAfterAnswer
-        )
+        if (task.resumeRecordAfterAnswer || task.resumeSourceAfterAnswer)
           this.queue.put({
             ...task,
-            resumeRecordAfterVerification: false,
             resumeRecordAfterAnswer: false,
             resumeSourceAfterAnswer: false,
           });
+        if (
+          task.recordOperation === 'execute' &&
+          ['pending', 'running', 'reported'].includes(task.state)
+        ) {
+          if (task.state === 'pending')
+            this.queue.put({...this.queue.get(id, task.id), heldByStop: true});
+          else heldRuns.add(task.id);
+          continue;
+        }
         if (
           ['pending', 'running', 'reported', 'paused'].includes(task.state) &&
           task.recordOperation
@@ -806,6 +813,7 @@ export class WebTasks extends TaskRuns {
             this.finish(id, 'interrupted', 'Stopped by the user.', slot.workerId),
           ),
         );
+        this.holdStoppedApplications(id, heldRuns);
         for (const source of this.db.sources(id)) this.sourceState(id, source.url, {batchId: null});
         this.db.put({...this.db.get(id), batchId: null, retryPlan: {}});
         this.changed(id);
@@ -815,6 +823,24 @@ export class WebTasks extends TaskRuns {
       .finally(() => this.pausing.delete(id));
     this.pausing.set(id, stopping);
     return stopping;
+  }
+  // An application the stop interrupted goes back to the queue, held until the
+  // workspace starts again. One that reached a submission stays stopped.
+  holdStoppedApplications(id, taskIds) {
+    for (const taskId of taskIds) {
+      const task = this.queue.get(id, taskId);
+      if (task.state !== 'interrupted' || task.toolFailure) continue;
+      if (!['found', 'prepared'].includes(this.db.result(id, task.recordId).status)) continue;
+      this.queue.put({
+        ...task,
+        state: 'pending',
+        workerId: null,
+        completionState: null,
+        stopRequested: false,
+        heldByStop: true,
+        summary: 'Stopped with the workspace; it continues when the workspace starts again.',
+      });
+    }
   }
   // The agent command is missing: every task of the workspace would fail the
   // same way, so stop it once and say why instead of failing each source.

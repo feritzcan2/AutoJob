@@ -89,7 +89,7 @@ test('user-stopped tasks stay stopped after restart', async (t) => {
   assert.equal(next.queue.list(f.id, {states: ['pending']}).length, 0);
   assert.equal(f.launches.length, 1);
 });
-test('a shutdown after reserving submission recovers verification, never submission', async (t) => {
+test('a shutdown after reserving submission sends the record again; verification is off', async (t) => {
   const f = await fixture(t);
   await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
   await settle();
@@ -107,8 +107,10 @@ test('a shutdown after reserving submission recovers verification, never submiss
   const next = f.create();
   await next.tick();
   await settle();
-  assert.equal(f.launches.at(-1).recordOperation, 'verify');
-  assert.throws(() => f.db.reserve(f.id, f.launches.at(-1).id, f.item.id));
+  const again = f.launches.at(-1);
+  assert.notEqual(again.id, run.id);
+  assert.equal(again.recordOperation, 'execute');
+  assert.equal(f.db.reserve(f.id, again.id, f.item.id).reserved, true);
 });
 test('unanswered questions keep recovered preparation pending', async (t) => {
   const f = await fixture(t);

@@ -11,7 +11,7 @@ import path from 'node:path';
 import {mkdir, realpath, writeFile} from 'node:fs/promises';
 import {setTimeout as pause} from 'node:timers/promises';
 import {recordSource, recordTask, pendingRecordQuestion} from '../records/operations.mjs';
-import {AGENT_DIRECTORY} from './artifacts.mjs';
+import {AGENT_DIRECTORY, agentDocument, documentKey} from './artifacts.mjs';
 
 export const COVER_LETTER_DIRECTORY = AGENT_DIRECTORY + '/cover-letters';
 // Short numbered steps; the writer does not apply or touch the form.
@@ -75,29 +75,45 @@ export function mergeCoverLetterFields(previous, current) {
 }
 
 // After a successful browser_upload_document: the upload entry it targeted is
-// filled when the file is this record's approved cover letter.
+// filled when the file is this record's approved cover letter or the user's
+// letter for every application.
 export function coverLetterUploaded(a, recordId, fields, uploadId, relative) {
-  const approved = approvedCoverLetter(a, recordId);
-  if (!approved || path.normalize(relative) !== path.normalize(approved.path)) return null;
+  const letter = approvedCoverLetter(a, recordId)?.path ?? a.coverLetterFile;
+  if (!letter || path.normalize(relative) !== path.normalize(letter)) return null;
   if (!(fields ?? []).some((f) => f.uploadId === uploadId)) return null;
   return fields.map((f) => (f.uploadId === uploadId ? {...f, filled: true, uploaded: true} : f));
 }
 
 // What the application agent must do with the cover letter fields it saw on
 // this run's form pages; null once every one is filled. `wait` is set when
-// this run waits for an automatically accepted letter.
-export function coverLetterStep(a, recordId, fields, {wait = false} = {}) {
+// this run waits for an automatically accepted letter. `fixedText` is the
+// text of the user's letter for every application, when it could be read.
+export function coverLetterStep(a, recordId, fields, {wait = false, fixedText = null} = {}) {
   const empty = (fields ?? []).filter((f) => !f.filled);
   if (!empty.length) return null;
   const names = empty.map((f) => `"${f.label}"`).join(', '),
     approved = approvedCoverLetter(a, recordId);
   if (approved)
     return `Fill the cover letter field ${names} with the approved cover letter ${approved.path}: upload that file to a file field, or type its text (in your saved answers) into a text box. Then call browser_inspect_form again before submitting.`;
+  if (a.coverLetterFile)
+    return `The user chose one cover letter for every application: ${a.coverLetterFile}. Fill the cover letter field ${names} with it as it is: upload that file to a file field with browser_upload_document${fixedText ? ', or type coverLetterText into a text box' : '; its text could not be read, so for a text box finish blocked with blocker category needs_answer'}. Never request or write another letter. Then call browser_inspect_form again before submitting.`;
   if (openCoverLetter(a, recordId) && wait)
     return `The cover letter for ${names} is being written. Call wait_for_cover_letter; it returns the letter when it is saved.`;
   if (openCoverLetter(a, recordId))
     return `The cover letter for ${names} is waiting for the user's approval. Finish blocked with blocker category needs_answer; the approval resumes this application.`;
   return `This form has a cover letter field ${names}. Every cover letter field gets a letter written for this employer, also an optional one: never skip it, never write one yourself and never put the CV there. Fill the other fields, call request_cover_letter and do what its result says next. The app refuses the submit while the field is empty.`;
+}
+
+// Workspace setting: one cover letter the user added goes to every application
+// as it is, instead of a letter written for each listing. Null turns it off.
+// `documents` are the paths of the user's own documents.
+export function setCoverLetterFile(db, id, file, documents) {
+  if (file != null) {
+    file = documentKey(String(file));
+    if (agentDocument(file) || !documents.map(documentKey).includes(file))
+      throw Error('Choose one of the documents you added');
+  }
+  return db.put({...db.get(id), coverLetterFile: file ?? null});
 }
 
 function coverLetterQuestion(db, id, questionId, {answered = false} = {}) {
@@ -158,6 +174,11 @@ function enqueueWriter(db, id, item, questionId, {notes = null, feedback = null}
 // request_cover_letter: the record's question blocks the application until the
 // user approves the letter; the writer task starts once a worker is free.
 export function requestCoverLetter(db, id, run, {notes = '', listing = null} = {}) {
+  const file = db.get(id).coverLetterFile;
+  if (file)
+    throw Error(
+      `The user chose one cover letter for every application: ${file}. Upload that file to the cover letter field instead of requesting a new letter.`,
+    );
   const item = db.result(id, run.recordId),
     existing = openCoverLetter(db.get(id), item.id);
   if (existing) return existing;

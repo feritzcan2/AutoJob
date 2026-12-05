@@ -13,6 +13,7 @@ import {
   coverLetterBrief,
   reviseCoverLetter,
   setCoverLetterAutoApprove,
+  setCoverLetterFile,
   waitForCoverLetter,
 } from '../app/automation/cover-letters.mjs';
 import {coverLetterHtml} from '../app/automation/cover-letter-pdf.mjs';
@@ -620,4 +621,67 @@ test('cover letters get their own model setting', async (t) => {
   assert.equal(f.db.get(f.id).agentSettings.coverLetterModel, 'sonnet');
   f.db.save(f.id, {agentSettings: {provider: 'claude', model: 'haiku', coverLetterModel: null}});
   assert.equal(f.db.get(f.id).agentSettings.coverLetterModel, null);
+});
+
+test('a cover letter chosen for every application fills the field as it is', async (t) => {
+  const f = await fixture(t);
+  const {mkdir} = await import('node:fs/promises');
+  await mkdir(path.join(f.workspace, 'documents'), {recursive: true});
+  await writeFile(path.join(f.workspace, 'documents', 'My-Letter.txt'), letter('Hiring'));
+  assert.throws(
+    () => setCoverLetterFile(f.db, f.id, 'generated/cover-letters/X.pdf', ['documents/CV.pdf']),
+    /documents you added/,
+  );
+  assert.throws(
+    () => setCoverLetterFile(f.db, f.id, 'documents/Other.txt', ['documents/My-Letter.txt']),
+    /documents you added/,
+  );
+  // The list may use the system separator; the setting keeps forward slashes.
+  setCoverLetterFile(f.db, f.id, path.join('documents', 'My-Letter.txt'), [
+    path.join('documents', 'My-Letter.txt'),
+  ]);
+  assert.equal(f.db.get(f.id).coverLetterFile, 'documents/My-Letter.txt');
+  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
+  await settle();
+  const form = (filled) => ({
+    url: f.item.url,
+    fields: [{label: 'Cover letter', question: 'Cover letter', type: 'textarea', filled}],
+    submitControls: [{label: 'Submit application'}],
+  });
+  const formFlow = (run, filled) =>
+    automationWorkflow({
+      workspace: f.workspace,
+      db: f.db,
+      run,
+      signal: {aborted: false},
+      browser: {currentUrl: async () => f.item.url, call: async () => form(filled)},
+      renderPdf: f.renderPdf,
+      report: (...args) => f.runtime.report(...args),
+    });
+  const execute = f.launches.at(-1);
+  const inspected = await formFlow(execute, false).call(
+    f.id,
+    execute.id,
+    'browser_inspect_form',
+    {},
+  );
+  assert.match(inspected.coverLetter, /documents\/My-Letter\.txt.*coverLetterText/);
+  assert.equal(inspected.coverLetterText, letter('Hiring'));
+  await assert.rejects(
+    formFlow(execute, false).call(f.id, execute.id, 'request_cover_letter', {}),
+    /every application.*My-Letter/,
+  );
+  await assert.rejects(
+    formFlow(execute, false).call(f.id, execute.id, 'reserve_automation_action', {
+      itemId: f.item.id,
+    }),
+    /My-Letter/,
+  );
+  assert.equal(f.launches.at(-1), execute, 'no writer task starts');
+  await formFlow(execute, true).call(f.id, execute.id, 'browser_inspect_form', {});
+  await formFlow(execute, true).call(f.id, execute.id, 'reserve_automation_action', {
+    itemId: f.item.id,
+  });
+  setCoverLetterFile(f.db, f.id, null, []);
+  assert.equal(f.db.get(f.id).coverLetterFile, null);
 });

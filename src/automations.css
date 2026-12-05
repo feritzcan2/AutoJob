@@ -431,6 +431,7 @@
 }
 .automation-results-toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: center;
   justify-content: flex-end;
@@ -442,6 +443,9 @@
 .automation-results-toolbar select {
   width: auto;
   min-width: 170px;
+}
+.automation-results-toolbar select:is(#automation-result-company, #automation-result-ats) {
+  max-width: 220px;
 }
 .automation-results-table {
   table-layout: auto;
@@ -1766,6 +1770,37 @@
 .automation-results-table .record-meta > span + span::before {
   content: '·' / '';
   padding: 0 6px;
+}
+/* A group heading spans the row; its label stays in view while scrolling sideways. */
+.automation-results-table .record-group-row > th {
+  padding: 14px 14px 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-app);
+  text-align: left;
+  font-weight: normal;
+}
+.automation-results-table .record-group-label {
+  position: sticky;
+  left: 14px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: min(100%, 640px);
+}
+.automation-results-table .record-group-label > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.automation-results-table .record-group-label > span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.automation-results-table .record-group-label > span + span::before {
+  content: '·' / '';
+  padding-right: 8px;
 }
 .automation-results-table .record-meta .job-star {
   margin: -2px 4px 0 -2px;

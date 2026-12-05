@@ -358,9 +358,12 @@ test('Find and apply needs a minimum score and records whether existing listings
   assert.equal(saved.revision, revision);
   assert.equal(saved.reviewedRevision, revision);
   assert.equal(typeof saved.autoApplyAfter, 'number');
+  assert.equal(saved.autoApplyRequeuedAt, undefined);
   await runtime.saveProfile(id, {mode: 'observe'});
   await runtime.saveProfile(id, {mode: 'auto'}, {queueExisting: true});
   assert.equal(db.get(id).autoApplyAfter, null);
+  // Queueing existing records also brings back earlier cancelled applications.
+  assert.equal(typeof db.get(id).autoApplyRequeuedAt, 'number');
   // Staying in Find and apply keeps the earlier choice.
   db.put({...db.get(id), autoApplyAfter: 5});
   await runtime.saveProfile(id, {facts: 'Updated facts'});

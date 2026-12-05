@@ -428,7 +428,7 @@ test('browser failures on different pages are distinct while same-listing URL al
   assert.equal(f.db.run(entry.run.id).status, 'blocked');
 });
 
-test('an interrupted submission remains uncertain and offers verification after the error limit', async (t) => {
+test('an interrupted submission remains uncertain and offers sending again after the error limit', async (t) => {
   const f = await fixture(t),
     entry = await f.start(f.item, 'execute', {direct: true});
   f.db.observe(f.id, entry.run.id, url, 'Full listing');
@@ -447,40 +447,8 @@ test('an interrupted submission remains uncertain and offers verification after 
   await new Promise((resolve) => setImmediate(resolve));
   const row = f.db.snapshot(f.id).results.find((r) => r.id === f.item.id);
   assert.equal(row.status, 'uncertain');
-  assert.equal(row.recordAction.retryOperation.kind, 'verify');
+  assert.equal(row.recordAction.retryOperation.kind, 'execute');
   assert.equal(f.db.run(entry.run.id).status, 'blocked');
-});
-
-test('rejected proof responses also stop after three attempts while preserving uncertainty', async (t) => {
-  const f = await fixture(t),
-    item = f.db.putResult({...f.item, status: 'uncertain'}),
-    entry = await f.start(item, 'verify');
-  const quote = `${url} — Draft`;
-  entry.page = quote;
-  const data = (response) => JSON.parse(response.result.content[0].text);
-  let observed = data(await f.call(entry, 'browser_read'));
-  entry.page = `${url} — Submitted`;
-  for (let i = 0; i < 3; i++) {
-    observed = data(
-      await f.call(entry, 'record_automation_outcome', {
-        itemId: item.id,
-        status: 'not_submitted',
-        url,
-        evidence: quote,
-        notSubmittedProof: {
-          snapshotId: observed.snapshot.id,
-          kind: 'draft',
-          quote,
-          recordEvidence: url,
-        },
-      }),
-    );
-    assert.equal(observed.status, 'evidence_rejected');
-    assert.equal(observed.saved, false);
-  }
-  assert.match(observed.message, /Verification stopped.*3 times/);
-  assert.equal(f.db.run(entry.run.id).status, 'blocked');
-  assert.equal(f.db.result(f.id, item.id).status, 'uncertain');
 });
 
 test('source schema failures share a limit across records and cannot auto-requeue', async (t) => {

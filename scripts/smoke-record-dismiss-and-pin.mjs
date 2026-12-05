@@ -218,11 +218,11 @@ try {
   await page.evaluate(() => {
     const f = window.pinFixture;
     f.calls = [];
-    f.snapshot.results = ['prepare', 'execute', 'verify'].map((kind, i) => ({
+    f.snapshot.results = ['prepare', 'execute', 'score'].map((kind, i) => ({
       id: kind,
       title: kind,
       url: 'https://example.test/' + kind,
-      status: kind === 'verify' ? 'uncertain' : 'prepared',
+      status: 'prepared',
       updatedAt: i + 1,
       recordAction: {
         lastTask: {kind, state: 'blocked', at: i + 2, summary: 'Stopped'},
@@ -231,7 +231,7 @@ try {
     }));
     f.table.update(f.snapshot, false);
   });
-  for (const kind of ['prepare', 'execute', 'verify']) {
+  for (const kind of ['prepare', 'execute', 'score']) {
     const retry = page.locator(`[data-record-retry="${kind}"]`);
     assert.equal(await retry.isVisible(), true, 'Retry is visible without opening the row menu');
     await retry.click();
@@ -239,7 +239,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.pinFixture.calls), [
     ['test', 'prepare', 'prepare', {}],
     ['test', 'execute', 'execute', {direct: true}],
-    ['test', 'verify', 'verify', {}],
+    ['test', 'score', 'score', {}],
   ]);
   await page.evaluate(() => {
     const f = window.pinFixture;

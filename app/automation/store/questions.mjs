@@ -128,8 +128,9 @@ export const questionMethods = {
       !question.sourceUrl &&
       !question.browserContext?.sourceUrl &&
       (question.conversation === true || origin?.kind === 'interview');
-    // The user's answer to the app's outcome question resolves the held
-    // record: submitted completes it, not submitted makes it sendable again.
+    // Earlier versions asked the user for an uncertain outcome. An answer to
+    // such a question still resolves the record: submitted completes it, not
+    // submitted makes it sendable again.
     let resolved = null;
     if (question.outcome && question.recordId) {
       const item = this.result(id, question.recordId),
@@ -156,7 +157,6 @@ export const questionMethods = {
           evidence: 'The user reported the record was not submitted; it can be sent again.',
           verifiedAt: at,
           updatedAt: at,
-          notSubmitted: {kind: 'user', at, digest: item.digest, attemptRunId: item.attemptRunId},
         };
     }
     this.store.workspaces.tasks.atomic(() => {

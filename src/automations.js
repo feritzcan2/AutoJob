@@ -52,7 +52,7 @@ const statusNames = {
   found: 'Found',
   prepared: 'Ready to apply',
   executing: 'In progress',
-  uncertain: 'Outcome needs verification',
+  uncertain: 'Outcome unclear',
   dismissed: 'Skipped',
 };
 const time = (value) => (value ? new Date(value).toLocaleString('en-GB') : '—');
@@ -738,7 +738,7 @@ export function automationsPage(
     const files = el('section');
     files.dataset.automationPane = 'files';
     files.innerHTML =
-      '<div class="section-title"><h2>Files</h2><span>The workspace’s documents</span></div><label class="cover-letter-auto"><input type="checkbox" id="cover-letter-auto-approve"><span>Accept cover letters automatically<small>The application continues as soon as the cover letter agent saves a letter. Letters already waiting for review still need your approval.</small></span></label><div class="cover-letter-review" hidden></div><h3 class="file-group-title">User uploaded files</h3><div id="automation-file-list"></div><h3 class="file-group-title">Agent generated files</h3><div id="automation-generated-file-list"></div>';
+      '<div class="section-title"><h2>Files</h2><span>The workspace’s documents</span></div><label class="cover-letter-auto"><input type="checkbox" id="cover-letter-auto-approve"><span>Accept cover letters automatically<small>The application continues as soon as the cover letter agent saves a letter. Letters already waiting for review still need your approval.</small></span></label><label class="cover-letter-auto cover-letter-file"><span>Cover letter for every application<small>Choose a cover letter you added to upload it as it is to every application. No letter is written for each listing then.</small></span><select id="cover-letter-file"></select></label><div class="cover-letter-review" hidden></div><h3 class="file-group-title">User uploaded files</h3><div id="automation-file-list"></div><h3 class="file-group-title">Agent generated files</h3><div id="automation-generated-file-list"></div>';
     coverLetters = coverLetterReview(files.querySelector('.cover-letter-review'), api, {refresh});
     const autoApprove = files.querySelector('#cover-letter-auto-approve');
     autoApprove.onchange = async () => {
@@ -751,6 +751,19 @@ export function automationsPage(
         notice(error.message);
       } finally {
         autoApprove.disabled = false;
+      }
+    };
+    const letterFile = files.querySelector('#cover-letter-file');
+    letterFile.onchange = async () => {
+      letterFile.disabled = true;
+      try {
+        await api.setCoverLetterFile(selected, letterFile.value || null);
+        await refresh();
+      } catch (error) {
+        notice(error.message);
+        await refresh();
+      } finally {
+        letterFile.disabled = false;
       }
     };
     files.querySelector('.section-title').append(
@@ -1490,6 +1503,24 @@ export function automationsPage(
     sourcePanel.update(data, selected);
     coverLetters.update(data);
     find('#cover-letter-auto-approve').checked = data.automation.coverLetterAutoApprove === true;
+    const letterFile = find('#cover-letter-file'),
+      chosen = data.automation.coverLetterFile ?? '';
+    if (document.activeElement !== letterFile) {
+      const options = [['', 'Write a letter for each listing']];
+      for (const doc of data.documents.filter((d) => !d.generated))
+        options.push([doc.path.split('\\').join('/'), doc.displayName ?? doc.name]);
+      // A chosen letter that was removed stays visible so the user sees it.
+      if (chosen && !options.some(([value]) => value === chosen))
+        options.push([chosen, chosen + ' (missing)']);
+      letterFile.replaceChildren(
+        ...options.map(([value, label]) => {
+          const option = el('option', label);
+          option.value = value;
+          return option;
+        }),
+      );
+      letterFile.value = chosen;
+    }
     // Agent generated files (generated/) are kept apart from the user's own
     // documents; agents never read them as profile documents.
     // A cover letter names the application it was written for.
@@ -1656,12 +1687,10 @@ export function automationsPage(
     if (run.kind === 'interview') return null;
     return run.sourceUrl ?? (run.sources?.length === 1 ? run.sources[0] : null);
   }
-  // Within a source, runs that prepare, send or verify an application are the
+  // Within a source, runs that prepare or send an application are the
   // application phase; scans, trials and listing scoring are the search phase.
   function runPhaseOf(run) {
-    return ['prepare', 'execute', 'verify'].includes(run.recordOperation)
-      ? 'application'
-      : 'search';
+    return ['prepare', 'execute'].includes(run.recordOperation) ? 'application' : 'search';
   }
   function tabButtons(tabs, current, choose) {
     return tabs.map(([key, label, count]) => {

@@ -67,7 +67,7 @@ test('the fresh page after a submit is classified from generic wording', () => {
 
 test('only a reserved execute run may click submit, and only once', () => {
   assert.throws(
-    () => assertSubmitAllowed({recordOperation: 'verify', actionId: 'r1'}, 'Submit'),
+    () => assertSubmitAllowed({recordOperation: 'prepare', actionId: 'r1'}, 'Submit'),
     /Only an application/,
   );
   assert.throws(

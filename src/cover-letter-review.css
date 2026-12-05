@@ -28,6 +28,14 @@
 .cover-letter-auto input {
   margin-top: 2px;
 }
+.cover-letter-file {
+  align-items: center;
+  cursor: default;
+}
+.cover-letter-file select {
+  min-width: 220px;
+  max-width: 320px;
+}
 .cover-letter-auto small {
   display: block;
   margin-top: 4px;

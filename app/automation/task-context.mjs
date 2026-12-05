@@ -424,6 +424,16 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
           },
         }
       : {}),
+    // Verification is turned off: an uncertain outcome is sent again.
+    ...(active.recordOperation === 'execute' &&
+    assignedRecord?.status === 'uncertain' &&
+    assignedRecord.attemptRunId !== active.id
+      ? {
+          earlierAttempt: {
+            rule: 'An earlier submission of assignedRecord ended with an unclear outcome. Apply again as usual. If the record page itself says the user already applied, record applied with that page text instead of submitting.',
+          },
+        }
+      : {}),
     ...(earlierAnswers.length
       ? {
           earlierAnswers: {
@@ -560,7 +570,7 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
                     ? active.request?.phase === 'send'
                       ? 'Send only the approved LinkedIn invitations or messages in read_contact_brief, once per contact, after reserve_contact_action. Do not apply or change the record.'
                       : 'Find at most two LinkedIn contacts for the assigned record and save them with save_record_contacts. Never connect, message or send; the user reviews the notes.'
-                    : 'prepare: no external submission; verify: inspect prior outcome without resubmitting. This request authorizes only this record, without changing workspace or source permissions.',
+                    : 'prepare: no external submission. This request authorizes only this record, without changing workspace or source permissions.',
         }
       : null,
     contextScope: {

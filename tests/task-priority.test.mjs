@@ -92,7 +92,7 @@ test('later user requests take the next worker before older queued sources and k
   assert.equal(f.launches.at(-1).taskId, olderSource.id);
 });
 
-for (const kind of ['score', 'prepare', 'execute', 'verify'])
+for (const kind of ['score', 'prepare', 'execute'])
   test(`a running source trial leaves the next free worker for user ${kind}`, async (t) => {
     const f = fixture(t),
       {id, items} = f.create({trials: false});
@@ -100,7 +100,6 @@ for (const kind of ['score', 'prepare', 'execute', 'verify'])
     await settle();
     const trial = f.launches[0];
     assert.equal(trial.kind, 'trial');
-    if (kind === 'verify') f.db.putResult({...items[0], status: 'uncertain'});
     const task = await f.runtime.runRecord(
       id,
       items[0].id,

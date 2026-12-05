@@ -1,5 +1,6 @@
 // @ts-check
 import {randomUUID} from 'node:crypto';
+import {APPLICANT_SYSTEMS, registrableDomain} from '../templates/job-search/applicant-systems.mjs';
 import {createFailureReporter, host, scrubText} from './scan-failure-report.mjs';
 
 // Reports applications (execute tasks) that end failed, blocked or timed out
@@ -20,49 +21,6 @@ const USER_SIDE = new Set([
   'not_eligible',
 ]);
 
-// Applicant tracking systems host forms for many employers, so their domain
-// names the system, not the employer. Other form domains are reported as
-// employer_site.
-const APPLICANT_SYSTEMS = new Set([
-  'applytojob.com',
-  'ashbyhq.com',
-  'avature.net',
-  'bamboohr.com',
-  'breezy.hr',
-  'comeet.com',
-  'dayforcehcm.com',
-  'dvinci-easy.com',
-  'eightfold.ai',
-  'factorialhr.com',
-  'gem.com',
-  'greenhouse.io',
-  'hibob.com',
-  'homerun.co',
-  'icims.com',
-  'jobvite.com',
-  'jobylon.com',
-  'join.com',
-  'lever.co',
-  'myworkdayjobs.com',
-  'onlyfy.jobs',
-  'oraclecloud.com',
-  'personio.com',
-  'personio.de',
-  'pinpointhq.com',
-  'recruitee.com',
-  'rippling.com',
-  'smartrecruiters.com',
-  'softgarden.io',
-  'successfactors.com',
-  'successfactors.eu',
-  'taleo.net',
-  'teamtailor.com',
-  'umantis.com',
-  'workable.com',
-  'workday.com',
-  'zohorecruit.com',
-]);
-
 /** An application that just ended in a status worth a report. */
 export function reportableApplicationFailure(run, previousStatus) {
   return Boolean(
@@ -74,16 +32,10 @@ export function reportableApplicationFailure(run, previousStatus) {
   );
 }
 
-// The registrable part of a host: jobs.example.co.uk -> example.co.uk.
+// The registrable part of a URL's host: jobs.example.co.uk -> example.co.uk.
 function domain(value) {
   const name = host(value);
-  if (name === 'unknown') return null;
-  const labels = name.toLowerCase().split('.'),
-    countrySecondLevel =
-      labels.length > 2 &&
-      labels.at(-1).length === 2 &&
-      /^(ac|co|com|edu|gov|net|org)$/.test(labels.at(-2));
-  return labels.slice(countrySecondLevel ? -3 : -2).join('.');
+  return name === 'unknown' ? null : registrableDomain(name);
 }
 
 // Where the run ended: the listing site, a known applicant system or an

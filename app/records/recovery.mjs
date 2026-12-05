@@ -11,6 +11,14 @@ const shutdownMessages = new Set([
   'Uygulama kapandı. Kaydedilen sonuçlar korunuyor.',
   'Önceki uygulama oturumu kapandı',
 ]);
+// A verify task saved by an earlier version continues as the user's own
+// direct application; verification is turned off.
+const recoveredKind = (task) =>
+  task.recordOperation === 'verify' ? 'execute' : task.recordOperation;
+const recoveredRequest = (db, a, task) =>
+  task.recordOperation === 'verify'
+    ? {manual: true, revision: a.revision, direct: true, at: db.now()}
+    : task.request;
 export function recoverRecordOperations(db) {
   const queue = db.store.workspaces.tasks;
   for (const a of db.list()) {
@@ -64,7 +72,7 @@ export function recoverRecordOperations(db) {
       if (task.state !== 'interrupted' || !shutdownMessages.has(task.summary)) continue;
       const item = db.result(a.id, task.recordId);
       if (['completed', 'dismissed'].includes(item.status)) continue;
-      const kind = item.status === 'uncertain' ? 'verify' : task.recordOperation,
+      const kind = recoveredKind(task),
         op = db.template(a.templateId).recordOperations?.[kind];
       if (!op) continue;
       queue.put({
@@ -75,8 +83,8 @@ export function recoverRecordOperations(db) {
         recordOperation: kind,
         operation: op.id,
         capability: op.capability,
-        request:
-          kind === 'verify' ? {manual: true, revision: a.revision, at: db.now()} : task.request,
+        request: recoveredRequest(db, a, task),
+        lockKey: kind === 'execute' ? 'submit' : task.lockKey,
         summary: 'Left unfinished when the app closed. It will continue once the browser connects.',
         recoveredAt: db.now(),
       });
@@ -84,11 +92,10 @@ export function recoverRecordOperations(db) {
   }
 }
 
-// Execute and verify runs used to fail outright when the agent went idle or
-// its session closed without finish_automation_run. They now get one idle
-// nudge and one automatic requeue; a reservation that flipped the record to
-// uncertain continues as verify, never as a second submit.
-const RECORD_RUN_OPERATIONS = ['execute', 'verify'];
+// Execute runs used to fail outright when the agent went idle or its session
+// closed without finish_automation_run. They now get one idle nudge and one
+// automatic requeue. A reservation that flipped the record to uncertain is
+// sent again, even if that submits it twice.
 function recordRunTask(db, id, runId) {
   let run;
   try {
@@ -96,8 +103,7 @@ function recordRunTask(db, id, runId) {
   } catch {
     return null;
   }
-  if (!RECORD_RUN_OPERATIONS.includes(run.recordOperation) || !run.taskId || run.stopRequested)
-    return null;
+  if (run.recordOperation !== 'execute' || !run.taskId || run.stopRequested) return null;
   const task = db.store.workspaces.tasks.get(id, run.taskId);
   if (task.stopRequested || task.toolFailure) return null;
   return {run, task};
@@ -146,13 +152,13 @@ function siteWaitRequeue(run, task, item) {
     !wait.exhausted &&
     Number.isFinite(wait.retryAt) &&
     !run.actionId &&
-    ['found', 'prepared'].includes(item.status) &&
+    (['found', 'prepared'].includes(item.status) ||
+      (item.status === 'uncertain' && item.attemptRunId !== run.id)) &&
     (task.recordRecovery?.siteWaits ?? 0) < SITE_WAIT_REQUEUES
   );
 }
 export function requeueRecordRun(db, run) {
-  if (!RECORD_RUN_OPERATIONS.includes(run.recordOperation) || run.stopRequested || !run.taskId)
-    return false;
+  if (run.recordOperation !== 'execute' || run.stopRequested || !run.taskId) return false;
   const id = run.automationId,
     queue = db.store.workspaces.tasks,
     a = db.get(id),
@@ -176,18 +182,15 @@ export function requeueRecordRun(db, run) {
     return true;
   }
   if (run.status !== 'interrupted' || task.recordRecovery?.requeue !== run.id) return false;
-  const kind = item.status === 'uncertain' ? 'verify' : task.recordOperation,
-    op = db.template(a.templateId).recordOperations?.[kind];
+  const op = db.template(a.templateId).recordOperations?.execute;
   if (!op) return false;
   queue.put({
     ...task,
     state: 'pending',
     workerId: null,
     completionState: null,
-    recordOperation: kind,
     operation: op.id,
     capability: op.capability,
-    request: kind === 'verify' ? {manual: true, revision: a.revision, at: db.now()} : task.request,
     retryAt: db.now() + 5000,
     recordRecovery: {...task.recordRecovery, requeue: false},
     summary: run.summary,

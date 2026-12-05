@@ -25,6 +25,7 @@ import {
   approveCoverLetter,
   reviseCoverLetter,
   setCoverLetterAutoApprove,
+  setCoverLetterFile,
 } from './cover-letters.mjs';
 import {renderCoverLetterPdf} from './cover-letter-pdf.mjs';
 import {
@@ -324,6 +325,17 @@ export function registerAutomationServices({
     const a = setCoverLetterAutoApprove(db, id, value);
     changed(id);
     return a.coverLetterAutoApprove;
+  });
+  handle('cover-letter-file', async (id, file) => {
+    const documents = (await listDocuments(workspace(id))).filter((d) => !d.generated);
+    const a = setCoverLetterFile(
+      db,
+      id,
+      file,
+      documents.map((d) => d.path),
+    );
+    changed(id);
+    return a.coverLetterFile;
   });
   handle('automation-setup', (id) => runtime.setup(id));
   handle('automation-onboarding', (id, input) => runtime.onboard(id, input));

@@ -114,8 +114,7 @@ export class WorkspaceSupport {
       a = this.automation.get(id),
       state = recordOperationState(this.automation, id, record, {a});
     const operation = state.directOperation ?? state.operation,
-      direct = Boolean(state.directOperation),
-      verificationOnly = operation?.kind === 'verify';
+      direct = Boolean(state.directOperation);
     const request = operation
       ? {
           kind: operation.kind,
@@ -140,7 +139,6 @@ export class WorkspaceSupport {
         : operation && !operation.disabled
           ? 'available'
           : 'unavailable',
-      verificationOnly,
       actionLabel: operation?.label ?? 'Action unavailable',
       request,
       token,
@@ -164,9 +162,7 @@ export class WorkspaceSupport {
     return {
       queued: true,
       taskId: task.id,
-      message: state.verificationOnly
-        ? 'Record added to the verification queue.'
-        : 'Record added to the action queue.',
+      message: 'Record added to the action queue.',
     };
   }
   maxEventSeq() {

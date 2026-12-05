@@ -61,6 +61,13 @@ export function queueProfileUpdate(
   return db.put({...current, profileUpdate: update});
 }
 
+// Queueing existing records also brings back applications cancelled or
+// interrupted before this save; only those that ended earlier rejoin.
+function queueExistingSwitch(next, update) {
+  next.autoApplyAfter = update.queueExisting ? null : update.savedAt;
+  if (update.queueExisting) next.autoApplyRequeuedAt = update.savedAt;
+}
+
 // Find contacts automatically covers records saved after it was turned on, so
 // switching it on does not start a search for every earlier record.
 function contactsSwitch(next, a, update) {
@@ -77,8 +84,7 @@ export function applyProfileInPlace(db, id) {
   if (update.baseRevision !== a.revision)
     throw Error('The saved profile version changed. Review the profile again and save.');
   const {profileUpdate, ...next} = {...a, ...profilePlan(update.plan), updatedAt: db.now()};
-  if (Object.hasOwn(update, 'queueExisting'))
-    next.autoApplyAfter = update.queueExisting ? null : update.savedAt;
+  if (Object.hasOwn(update, 'queueExisting')) queueExistingSwitch(next, update);
   contactsSwitch(next, a, update);
   db.put(next);
   db.event(id, 'profile_applied', {revision: a.revision, savedAt: update.savedAt, inPlace: true});
@@ -98,8 +104,7 @@ export function applyProfileUpdate(db, id) {
     const next = db.get(id);
     // Preserve a newer proposal created after the user saved this profile.
     if (a.planDraft) next.planDraft = {...a.planDraft, baseRevision: next.revision};
-    if (Object.hasOwn(update, 'queueExisting'))
-      next.autoApplyAfter = update.queueExisting ? null : update.savedAt;
+    if (Object.hasOwn(update, 'queueExisting')) queueExistingSwitch(next, update);
     contactsSwitch(next, a, update);
     // Applying a profile does not start paused work. Existing tracking continues.
     if (a.status === 'enabled') Object.assign(next, {status: 'enabled', nextRunAt: db.now()});

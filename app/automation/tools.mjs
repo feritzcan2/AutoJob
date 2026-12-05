@@ -362,24 +362,15 @@ export const automationTools = [
   ),
   tool(
     'record_automation_outcome',
-    'Record completed or uncertain. In an execute task before any reservation, closed means the record page itself says it is no longer available (removed, expired, not found, no longer accepting applications); evidence is that exact page sentence, or a note with each copied page part in double quotes; the record is then retired. applied works the same way when the record page itself says the user already applied to it (for example "Application submitted 2 weeks ago"); the record is then completed without a new submission. In a verify task, not_submitted needs notSubmittedProof: the latest snapshotId, kind draft/rejected and recordEvidence (exact title, ID or URL fragment, 6+ characters) showing this record was not sent; an unfinished form or missing success message is insufficient. Verification never submits. itemId defaults to the assigned record, url to the current page.',
+    'Record completed or uncertain. In an execute task before any reservation, closed means the record page itself says it is no longer available (removed, expired, not found, no longer accepting applications); evidence is that exact page sentence, or a note with each copied page part in double quotes; the record is then retired. applied works the same way when the record page itself says the user already applied to it (for example "Application submitted 2 weeks ago"); the record is then completed without a new submission. itemId defaults to the assigned record, url to the current page.',
     {
       itemId: str,
       status: {
         type: 'string',
-        enum: ['completed', 'uncertain', 'not_submitted', 'closed', 'applied'],
+        enum: ['completed', 'uncertain', 'closed', 'applied'],
       },
       evidence: str,
       url: str,
-      notSubmittedProof: object(
-        {
-          snapshotId: str,
-          kind: {type: 'string', enum: ['draft', 'rejected']},
-          quote: str,
-          recordEvidence: str,
-        },
-        ['snapshotId', 'kind', 'recordEvidence'],
-      ),
     },
     ['status', 'evidence'],
   ),
@@ -599,11 +590,11 @@ export function scopedAutomationTools({run, template, collecting, agentDecides =
     const reserve = scopedTools.find((t) => t.name === 'reserve_automation_action');
     if (reserve)
       reserve.description =
-        'Call right before the final submit click in an execute task. Reserve only the assigned record and saved proposal; obey recordAuthorization and limits. Scoring, preparation and verification cannot reserve or submit.';
+        'Call right before the final submit click in an execute task. Reserve only the assigned record and saved proposal; obey recordAuthorization and limits. Scoring and preparation cannot reserve or submit.';
     const interact = scopedTools.find((t) => t.name === 'browser_interact');
     if (interact)
       interact.description +=
-        ' For record operations obey recordAuthorization: score, prepare and verify cannot submit; execute reserves right before the final submit.';
+        ' For record operations obey recordAuthorization: score and prepare cannot submit; execute reserves right before the final submit.';
   }
   return scopedTools;
 }

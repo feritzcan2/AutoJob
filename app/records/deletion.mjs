@@ -52,7 +52,6 @@ export function deleteRecords(db, id, itemIds) {
           ...task,
           stopRequested: true,
           resumeRecordAfterAnswer: false,
-          resumeRecordAfterVerification: false,
           resumeSourceAfterAnswer: false,
         });
         continue;

@@ -833,7 +833,7 @@ test('ordinary unavailable pages do not block other details', async (t) => {
 test('workflow enforces operation scope before creating a task or touching Chrome', async (t) => {
   const f = fixture(t),
     run = f.db.begin(f.a.id, 'trial');
-  f.db.putRun({...run, recordOperation: 'verify'});
+  f.db.putRun({...run, recordOperation: 'score'});
   const flow = automationWorkflow({
     db: f.db,
     run,

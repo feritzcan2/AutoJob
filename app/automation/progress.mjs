@@ -9,7 +9,6 @@ export const runKindLabel = (kind) =>
     'record-score': 'Scoring listing',
     'record-prepare': 'Preparing action',
     'record-execute': 'Executing action',
-    'record-verify': 'Verifying result',
     'record-cover-letter': 'Writing cover letter',
     'record-contacts': 'LinkedIn contacts',
     interview: 'Setup conversation',
@@ -22,7 +21,6 @@ export const runOperationLabel = (operation, kind) =>
     'record-score': 'Scoring listing',
     'record-prepare': 'Preparing action',
     'record-execute': 'Executing action',
-    'record-verify': 'Verifying result',
     'record-cover-letter': 'Writing cover letter',
     'record-contacts': 'LinkedIn contacts',
     interview: 'Setup conversation',
@@ -31,7 +29,6 @@ export const runOperationLabel = (operation, kind) =>
     scan: 'Source scan',
     detail: 'Reading listing details',
     inspect: 'Reading listing details',
-    verify: 'Verifying result',
   })[operation] ?? runKindLabel(kind);
 
 // One presentation of the durable run outcome and the next allowed step.

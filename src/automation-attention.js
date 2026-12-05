@@ -1,6 +1,6 @@
 import {questionForm} from './question-form.js';
 import {automationAttention} from '../app/automation/attention.mjs';
-import {groupWorkspaceTabs} from './workspace-tabs.js';
+import {groupWorkspaceTabs, recordTabs} from './workspace-tabs.js';
 import {recordWaitsOnUser} from './record-operation-status.js';
 
 const el = (tag, text, cls) => {
@@ -26,14 +26,38 @@ export function attentionTabs(issue, tabs, sources) {
   );
 }
 
+// The table's way out of a record problem: retry the stopped action, or send
+// a record with an unclear outcome again (verification is turned off).
+function recordRetry(record) {
+  const {retryOperation: retry, operation} = record.recordAction ?? {};
+  if (retry)
+    return {
+      kind: retry.kind,
+      label: 'Retry',
+      input: retry.direct ? {direct: true, ...(retry.applyAnyway ? {applyAnyway: true} : {})} : {},
+      disabled: retry.disabled,
+      reason: retry.reason ?? 'Retry the last unfinished action.',
+    };
+  if (operation?.kind === 'execute' && record.status === 'uncertain')
+    return {
+      kind: 'execute',
+      label: 'Send again',
+      input: {direct: true},
+      disabled: operation.disabled,
+      reason: operation.reason ?? null,
+    };
+  return null;
+}
+
 // Every record the table's "Needs you" filter shows appears on Answers (an open
-// question) or here (a blocker the user must clear or an outcome to verify).
+// question) or here (a blocker the user must clear or an unclear outcome).
 export function recordAttention(snapshot, issues) {
   const covered = new Set(
     issues.filter((i) => i.kind === 'repeated_tool_error').map((i) => i.recordId),
   );
   return (snapshot?.results ?? []).flatMap((record) => {
-    const problem = !covered.has(record.id) && recordWaitsOnUser(record);
+    const problem = !covered.has(record.id) && recordWaitsOnUser(record),
+      retry = problem && recordRetry(record);
     return problem
       ? [
           {
@@ -45,6 +69,7 @@ export function recordAttention(snapshot, issues) {
             message: problem.reason,
             next: problem.next,
             canDismissRecord: ['found', 'prepared', 'uncertain'].includes(record.status),
+            ...(retry ? {operation: retry} : {}),
           },
         ]
       : [];
@@ -138,6 +163,50 @@ export function automationAttentionPanel(
         choices.replaceChildren(el('p', 'Choose the related open tab:'));
         choices.hidden = false;
         for (const tab of tabs) {
+          const pick = el('button', tab.url, 'quiet');
+          pick.type = 'button';
+          pick.onclick = () => focus(tab);
+          choices.append(pick);
+        }
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        open.disabled = false;
+      }
+    };
+    return {open, choices};
+  }
+  // Selects the record's open tab (the retained form, a sign-in page) as the table's "Go to tab" does.
+  function recordTab(issue, feedback) {
+    const workspace = owner,
+      open = el('button', 'Go to tab ↗', 'quiet'),
+      choices = el('div', null, 'automation-help-tabs');
+    open.type = 'button';
+    choices.hidden = true;
+    const focus = async (tab) => {
+      try {
+        await api.focusWorkspaceTab(workspace, tab.tabId);
+        choices.hidden = true;
+      } catch (error) {
+        feedback.textContent = error.message;
+      }
+    };
+    open.onclick = async () => {
+      open.disabled = true;
+      feedback.textContent = '';
+      choices.hidden = true;
+      try {
+        const tabs = await api.workspaceTabs(workspace),
+          record = snapshot?.results?.find((r) => r.id === issue.recordId),
+          found = record && owner === workspace ? recordTabs(record, tabs, snapshot) : [];
+        if (!found.length) throw Error('No open tab was found for this record.');
+        if (found.length === 1) {
+          await focus(found[0]);
+          return;
+        }
+        choices.replaceChildren(el('p', 'Choose the open tab:'));
+        choices.hidden = false;
+        for (const tab of found) {
           const pick = el('button', tab.url, 'quiet');
           pick.type = 'button';
           pick.onclick = () => focus(tab);
@@ -487,7 +556,8 @@ export function automationAttentionPanel(
         .querySelector(`[data-result-id="${CSS.escape(issue.recordId)}"]`)
         ?.scrollIntoView({block: 'center', behavior: 'smooth'});
     };
-    actions.append(open);
+    const tab = recordTab(issue, feedback);
+    actions.append(open, tab.open);
     if (issue.canDismissRecord) actions.append(skipButton(issue, open, feedback));
     card.append(
       el('span', 'Repeated error · Task stopped', 'automation-help-label'),
@@ -501,6 +571,7 @@ export function automationAttentionPanel(
         'automation-help-instructions',
       ),
       actions,
+      tab.choices,
       feedback,
     );
     list.append(card);
@@ -521,7 +592,32 @@ export function automationAttentionPanel(
     open.onclick = () => showRecord(issue.recordId);
     copy.append(el('span', issue.label, 'automation-help-label'), el('h3', issue.name));
     heading.append(el('span', '!', 'attention-icon'), copy);
+    const tab = recordTab(issue, feedback);
     actions.append(open);
+    const op = issue.operation;
+    if (op) {
+      const workspace = owner,
+        retry = el('button', op.label, 'quiet');
+      retry.type = 'button';
+      retry.dataset.recordRetry = issue.recordId;
+      retry.disabled = Boolean(op.disabled);
+      if (op.reason) retry.title = op.reason;
+      retry.onclick = async () => {
+        retry.disabled = true;
+        retry.textContent = 'Queueing…';
+        feedback.textContent = '';
+        try {
+          await api.automationRecordRun(workspace, issue.recordId, op.kind, op.input);
+          if (owner === workspace) await refresh();
+        } catch (error) {
+          feedback.textContent = error.message;
+          retry.disabled = false;
+          retry.textContent = op.label;
+        }
+      };
+      actions.append(retry);
+    }
+    actions.append(tab.open);
     if (issue.canDismissRecord) actions.append(skipButton(issue, open, feedback));
     card.append(
       heading,
@@ -532,6 +628,7 @@ export function automationAttentionPanel(
         'automation-help-instructions',
       ),
       actions,
+      tab.choices,
       feedback,
     );
     list.append(card);

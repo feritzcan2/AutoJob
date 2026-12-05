@@ -125,11 +125,11 @@ test('stopped batches can still resume remaining records and removed records can
     }),
     single = queue.enqueue(id, {
       recordId: 'first',
-      recordOperation: 'verify',
-      lockKey: 'record:first',
+      recordOperation: 'execute',
+      lockKey: 'submit',
     });
   queue.put({...batch, state: 'blocked', resumeRecordAfterAnswer: true});
-  queue.put({...single, state: 'completed', resumeRecordAfterVerification: true});
+  queue.put({...single, state: 'completed', resumeSourceAfterAnswer: true});
   deleteRecords(db, id, ['first']);
   const remaining = queue.get(id, batch.id),
     removed = queue.get(id, single.id);
@@ -139,7 +139,6 @@ test('stopped batches can still resume remaining records and removed records can
   assert.equal(remaining.resumeRecordAfterAnswer, true);
   assert.equal(removed.recordId, 'first');
   assert.equal(removed.stopRequested, true);
-  assert.equal(removed.resumeRecordAfterVerification, false);
   assert.equal(removed.resumeSourceAfterAnswer, false);
   assert.deepEqual(
     queue.resumptions(id).map((task) => task.id),

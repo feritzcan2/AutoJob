@@ -194,10 +194,10 @@ test('restart preserves an active interview instead of launching an unscoped pro
   assert.notEqual(f.launches.at(-1).id, first.id);
 });
 
-test('explicitly stopped submission queues stay cleared after stop/start', async (t) => {
+test('a stop holds queued submissions until the workspace starts again', async (t) => {
   const f = fixture(t, {mode: 'auto'}),
     seed = f.db.begin(f.id, 'run');
-  const items = Array.from({length: 3}, (_, i) => f.record(seed, sources[0] + '/' + i));
+  Array.from({length: 3}, (_, i) => f.record(seed, sources[0] + '/' + i));
   f.db.finish(f.id, seed.id, 'completed', 'Seeded');
   f.db.enable(f.id);
   await f.runtime.tick();
@@ -210,27 +210,25 @@ test('explicitly stopped submission queues stay cleared after stop/start', async
     2,
   );
   await f.runtime.pause(f.id);
+  // The interrupted submission goes back to the queue with the waiting ones.
+  const held = f.runtime.queue.list(f.id).filter((t) => t.recordOperation);
   assert.deepEqual(
-    f.runtime.queue
-      .list(f.id)
-      .filter((t) => t.recordOperation)
-      .map((t) => t.state),
-    ['interrupted', 'cancelled', 'cancelled'],
+    held.map((t) => [t.state, t.heldByStop, Boolean(t.stopRequested)]),
+    Array(3).fill(['pending', true, false]),
   );
-  const before = f.launches.length;
+  let before = f.launches.length;
+  await f.runtime.tick();
+  await settle();
+  assert.equal(f.launches.length, before, 'A stopped workspace does not submit');
+  before = f.launches.length;
   await f.runtime.runOnce(f.id);
   await settle();
-  assert.equal(f.launches.slice(before).filter((r) => r.recordOperation === 'execute').length, 0);
+  assert.equal(f.launches.slice(before).filter((r) => r.recordOperation === 'execute').length, 1);
   assert.equal(
     f.runtime.queue
       .list(f.id, {states: ['pending', 'running']})
       .filter((t) => t.recordOperation === 'execute').length,
-    0,
-  );
-  assert.equal(
-    f.runtime.queue.list(f.id).filter((t) => t.recordOperation === 'execute' && t.stopRequested)
-      .length,
-    items.length,
+    3,
   );
 });
 
@@ -272,7 +270,7 @@ for (const outcome of ['failed', 'blocked'])
     assert.equal(f.launches.filter((r) => r.recordOperation === 'execute').length, 1);
   });
 
-test('restart after a reserved submission preserves uncertainty and never resubmits', async (t) => {
+test('restart after a reserved submission preserves uncertainty and resends only on request', async (t) => {
   const f = fixture(t, {mode: 'auto'}),
     seed = f.db.begin(f.id, 'run'),
     item = f.record(seed, sources[0] + '/job');
@@ -288,10 +286,8 @@ test('restart after a reserved submission preserves uncertainty and never resubm
   assert.equal(f.db.get(f.id).status, 'enabled');
   assert.ok(f.launches.length > 1);
   assert.ok(f.launches.slice(1).every((r) => !r.recordId));
-  await assert.rejects(
-    f.runtime.runRecord(f.id, item.id, 'execute', {direct: true}),
-    /cannot be submitted again/,
-  );
+  const resend = await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  assert.equal(resend.recordOperation, 'execute');
 });
 
 for (const answerBeforeFinish of [false, true])
@@ -487,10 +483,9 @@ for (const templateId of ['job-search', 'housing'])
           assert.notEqual(next.id, scan.id);
           assert.equal(next.pageProgress.currentPage, 6);
           assert.equal(next.continuation.runId, scan.id);
-          const verification = f.launches.find(
-            (r) => r.recordId === item.id && r.id !== execution.id,
-          );
-          assert.equal(verification.recordOperation, 'verify');
+          // Verification is turned off: the uncertain record is sent again.
+          const resend = f.launches.find((r) => r.recordId === item.id && r.id !== execution.id);
+          assert.equal(resend.recordOperation, 'execute');
         } else {
           await f.finish(execution, 'blocked');
           await f.runtime.tick();
@@ -503,13 +498,9 @@ for (const templateId of ['job-search', 'housing'])
         assert.equal(
           f.launches.filter((r) => r.recordId === item.id && r.recordOperation === 'execute')
             .length,
-          1,
+          shutdown ? 2 : 1,
         );
         assert.equal(f.db.sources(f.id).find((s) => s.url === sources[1]).enabled, false);
-        await assert.rejects(
-          (resumed ?? f.runtime).runRecord(f.id, item.id, 'execute', {direct: true}),
-          /cannot be submitted again/,
-        );
       } finally {
         await resumed?.close();
       }

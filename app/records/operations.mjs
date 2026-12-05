@@ -67,19 +67,18 @@ export function recordOperationError(
         : pendingRecordQuestion(a, item)
           ? waitingForAnswer
           : null;
-  if (kind === 'verify')
-    return item.status === 'uncertain'
-      ? null
-      : 'Only an action with an uncertain outcome can be verified';
+  // Verification is turned off: a record with an uncertain outcome is sent
+  // again, even if that submits it twice.
+  if (kind === 'verify') return 'Verification is turned off; send the record again';
   // The writer answers the record's own cover letter question, so that open
   // question does not hold it back.
   if (kind === 'cover_letter')
-    return ['completed', 'executing', 'uncertain', 'dismissed'].includes(item.status)
+    return ['completed', 'executing', 'dismissed'].includes(item.status)
       ? 'This record is closed'
       : null;
   // Finding or writing to a contact changes nothing about the record itself.
   if (kind === 'contacts') return null;
-  if (['completed', 'executing', 'uncertain', 'dismissed'].includes(item.status))
+  if (['completed', 'executing', 'dismissed'].includes(item.status))
     return 'This record cannot be submitted again';
   if (!automationReady(a)) return 'Check and save the setup first';
   if (pendingRecordQuestion(a, item)) return waitingForAnswer;
@@ -183,7 +182,8 @@ export function enqueueRecordOperation(
             (t) =>
               (['score', 'prepare'].includes(t.recordOperation) ||
                 (t.recordOperation === 'execute' && t.request?.direct === true)) &&
-              (t.request?.manual || db.get(id).status === 'enabled'),
+              (t.request?.manual || db.get(id).status === 'enabled') &&
+              !(t.heldByStop && db.get(id).status !== 'enabled'),
           )
           .filter((t) => {
             try {
@@ -236,9 +236,15 @@ export function enqueueRecordOperation(
         (existing.request?.applyAnyway === true) === applyAnyway &&
         (!digest || existing.request?.digest === digest)
       ) {
-        if (manual && existing.state === 'pending' && !existing.request?.manual)
+        // A user's request also releases an application a stop held.
+        if (
+          manual &&
+          existing.state === 'pending' &&
+          (!existing.request?.manual || existing.heldByStop)
+        )
           return queue.put({
             ...existing,
+            heldByStop: false,
             request: {...existing.request, manual: true, at: runtime.now()},
           });
         return existing;
@@ -351,7 +357,7 @@ export function validateRecordTask(db, id, task, now) {
   if (!task.recordOperation) return;
   const a = db.get(id),
     request = task.request ?? {};
-  if (request.revision !== a.revision && !['verify', 'contacts'].includes(task.recordOperation))
+  if (request.revision !== a.revision && task.recordOperation !== 'contacts')
     throw Error('The setup changed while the task was queued; prepare the action again');
   for (const itemId of taskRecordIds(task)) {
     const item = db.result(id, itemId);
@@ -404,11 +410,7 @@ export function resumeRecordOperation(runtime, id, item, task) {
     runtime,
     id,
     item.id,
-    item.status === 'uncertain'
-      ? 'verify'
-      : task?.recordOperation === 'score'
-        ? 'score'
-        : 'execute',
+    task?.recordOperation === 'score' ? 'score' : 'execute',
     {direct: true, applyAnyway: task?.request?.applyAnyway === true},
   );
 }
@@ -431,64 +433,6 @@ export async function dispatchRecordOperations(runtime, id, {manualOnly = false}
   )
     return;
   const savedTasks = queue.resumptions(id);
-  for (const task of savedTasks.filter(
-    (t) => t.resumeRecordAfterVerification && !live.includes(t.state),
-  )) {
-    queue.put({...task, resumeRecordAfterVerification: false});
-    const item = db.result(id, task.recordId),
-      proof = item.notSubmitted;
-    if (
-      task.state !== 'completed' ||
-      task.stopRequested ||
-      !task.request?.manual ||
-      !proof ||
-      proof.digest !== item.digest ||
-      recordTask(db, id, item.id)
-    )
-      continue;
-    let origin;
-    try {
-      if (db.run(proof.runId).taskId !== task.id) continue;
-      origin = db.run(proof.attemptRunId);
-    } catch {
-      continue;
-    }
-    const request = origin.request;
-    if (
-      origin.automationId !== id ||
-      origin.recordId !== item.id ||
-      origin.recordOperation !== 'execute' ||
-      origin.stopRequested ||
-      !request?.manual ||
-      request.revision !== a.revision ||
-      item.revision !== a.revision
-    )
-      continue;
-    const originTask = origin.taskId && queue.get(id, origin.taskId);
-    if (
-      originTask?.stopRequested ||
-      // The Turkish alternatives match summaries stored by earlier versions.
-      /Kullanıcı|Worker durduruldu|^Stopped by the user|^The user |^Worker stopped/.test(
-        origin.summary ?? '',
-      ) ||
-      (request.direct !== true && request.digest !== item.digest)
-    )
-      continue;
-    try {
-      enqueueRecordOperation(runtime, id, item.id, 'execute', {
-        manual: true,
-        direct: request.direct === true,
-        digest: request.direct === true ? undefined : request.digest,
-        applyAnyway: request.applyAnyway === true,
-      });
-    } catch (error) {
-      db.message(
-        id,
-        'system',
-        'Verified as not submitted. Check the record operation to continue: ' + error.message,
-      );
-    }
-  }
   // Old templates with explicit record workflow steps keep their own scheduler.
   for (const task of savedTasks.filter(
     (t) => t.resumeRecordAfterAnswer && !live.includes(t.state),
@@ -541,11 +485,17 @@ export async function dispatchRecordOperations(runtime, id, {manualOnly = false}
         continue;
       // Interrupted preparation may resume. Explicit cancellation requires a new
       // user request; starting a worker must not recreate a cleared queue.
+      // Choosing to queue existing records when switching to Find and apply is
+      // such a request for applications cancelled or interrupted before it.
       if (
         previous.some(
           (t) =>
             taskHasRecord(t, item.id) &&
             t.recordOperation === kind &&
+            !(
+              ['cancelled', 'interrupted'].includes(t.state) &&
+              (t.finishedAt ?? 0) < (a.autoApplyRequeuedAt ?? 0)
+            ) &&
             (t.stopRequested ||
               (t.request?.revision === a.revision &&
                 t.recordVersion === (item.digest ?? String(item.updatedAt)) &&
@@ -566,6 +516,8 @@ export async function dispatchRecordOperations(runtime, id, {manualOnly = false}
         t.recordOperation &&
         (!t.retryAt || t.retryAt <= runtime.now()) &&
         (t.request?.manual || (!manualOnly && a.status === 'enabled')) &&
+        // An application a stop held waits for the workspace to start again.
+        !(t.heldByStop && a.status !== 'enabled') &&
         !(holdApplications && automaticApplication(t)),
     )
     .sort((x, y) => Number(Boolean(y.request?.manual)) - Number(Boolean(x.request?.manual)));
@@ -615,14 +567,9 @@ export function recordOperationState(
     task = liveTasks.find((t) => t.recordOperation === 'cover_letter') ?? liveTasks[0],
     // A contact task has its own state in the Contacts tab, not on the record.
     last = recordTasks.findLast((t) => t.recordOperation && t.recordOperation !== 'contacts');
-  // One action per record: verify an uncertain outcome, otherwise apply
-  // directly. There is no separate draft or approval step.
-  const kind =
-    item.status === 'uncertain'
-      ? 'verify'
-      : ['found', 'prepared'].includes(item.status)
-        ? 'execute'
-        : null;
+  // One action per record: apply directly, also again after an uncertain
+  // outcome. There is no separate draft, approval or verification step.
+  const kind = ['found', 'prepared', 'uncertain'].includes(item.status) ? 'execute' : null;
   const operation = kind && definition.recordOperations?.[kind];
   const error = operation
     ? recordOperationError(a, item, kind, {manual: true, direct: true, now: db.now()})
@@ -644,17 +591,11 @@ export function recordOperationState(
     !scoringComplete &&
     !task &&
     last &&
-    (last.recordOperation !== 'verify' || item.status === 'uncertain') &&
     ['blocked', 'failed', 'interrupted'].includes(last.state) &&
     !item.trial &&
     !['completed', 'executing', 'dismissed'].includes(item.status)
   ) {
-    const retryKind =
-        item.status === 'uncertain'
-          ? 'verify'
-          : last.recordOperation === 'prepare'
-            ? 'execute'
-            : last.recordOperation,
+    const retryKind = last.recordOperation === 'prepare' ? 'execute' : last.recordOperation,
       direct = retryKind === 'execute';
     if (definition.recordOperations?.[retryKind]) {
       const reason = recordOperationError(a, item, retryKind, {
@@ -713,6 +654,9 @@ export function recordOperationState(
             at: task.startedAt ?? task.createdAt,
             manual: task.request?.manual === true,
             ...(task.retryAt > db.now() ? {retryAt: task.retryAt} : {}),
+            ...(task.state === 'pending' && task.heldByStop && a.status !== 'enabled'
+              ? {heldByStop: true}
+              : {}),
             // Applications run one at a time; name the wait instead of a free agent.
             ...(task.state === 'pending' &&
             task.lockKey === 'submit' &&

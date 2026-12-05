@@ -232,7 +232,7 @@ test('a short source retry resumes its conversation; a completed scan starts fre
   assert.equal(selectResume(f.history(scan), f.a.id, settings), undefined);
 });
 
-test('shutdown recovery resumes record preparation but never execution after an uncertain send', async (t) => {
+test('shutdown recovery resumes record preparation; a saved verify task cannot start', async (t) => {
   const f = fixture(t);
   await f.runtime.runRecord(f.a.id, f.item.id, 'prepare');
   await settle();
@@ -256,9 +256,8 @@ test('shutdown recovery resumes record preparation but never execution after an 
     capability: 'browser.observe',
   });
   f.db.putResult({...f.db.result(f.a.id, f.item.id), status: 'uncertain'});
-  const verify = f.db.begin(f.a.id, {kind: 'run', taskId: saved.id});
-  assert.equal(verify.continuation, undefined);
-  f.db.finish(f.a.id, verify.id, 'blocked', 'Still uncertain');
+  // Verification is turned off; the record is sent again instead.
+  assert.throws(() => f.db.begin(f.a.id, {kind: 'run', taskId: saved.id}), /turned off/);
 });
 
 for (const stop of ['technical', 'manual'])

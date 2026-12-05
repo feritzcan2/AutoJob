@@ -9,7 +9,6 @@ const operationNames = {
   score: 'Scoring',
   prepare: 'Preparation',
   execute: 'Execution',
-  verify: 'Verification',
 };
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const category = (message) =>

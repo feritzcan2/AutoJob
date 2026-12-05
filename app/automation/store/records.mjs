@@ -1,7 +1,6 @@
 // @ts-check
 import {automaticAssessmentError} from '../../../src/scoring-state.js';
 import {taskRecordIds, taskHasRecord} from '../../records/task-scope.mjs';
-import {validateNotSubmitted} from '../../records/outcome.mjs';
 import {
   pendingRecordQuestion,
   recordSource,
@@ -474,7 +473,15 @@ export const recordMethods = {
         item = this.result(id, itemId);
       if (run.recordOperation !== 'execute' || run.recordId !== item.id)
         throw Error(`${status} is only allowed in the execute task of the assigned record.`);
-      if (!['found', 'prepared'].includes(item.status) || run.actionId)
+      // An uncertain outcome from an earlier run is being sent again; the page
+      // may now say the user already applied.
+      if (
+        !(
+          ['found', 'prepared'].includes(item.status) ||
+          (item.status === 'uncertain' && item.attemptRunId !== runId)
+        ) ||
+        run.actionId
+      )
         throw Error(
           `A submission was already started, so the record cannot be marked ${status}. Record uncertain.`,
         );
@@ -587,9 +594,13 @@ export const recordMethods = {
       const error = automaticAssessmentError(item.assessment, autoApplyThreshold(a.criteria));
       if (error) throw Error(error);
     }
-    if (item.trial || !['found', 'prepared'].includes(item.status))
+    // An uncertain outcome is sent again by the record's own execute task;
+    // verification is turned off.
+    const resend =
+      item.status === 'uncertain' && run.recordOperation === 'execute' && run.recordId === item.id;
+    if (item.trial || !(['found', 'prepared'].includes(item.status) || resend))
       throw Error('This record is not in a sendable state');
-    if (run.actionId) throw Error('Verify the result of the current action first');
+    if (run.actionId) throw Error('Record the result of the current action first');
     if (pendingRecordQuestion(a, item))
       throw Error('Answer the pending questions for this action first');
     // Both reservation and attempted state are durable before any browser write.
@@ -610,23 +621,29 @@ export const recordMethods = {
       url: item.actionUrl ?? item.url,
     };
   },
-  resolve(id, runId, itemId, {status, evidence, url, notSubmittedProof}, page) {
+  resolve(id, runId, itemId, {status, evidence, url}) {
     const run = this.activeRun(id, runId),
       item = this.result(id, itemId);
+    // The record's own execute task sends an earlier uncertain outcome again,
+    // so that outcome counts as unsent there too.
     if (
       run.kind === 'run' &&
       ['completed', 'uncertain'].includes(status) &&
-      ['found', 'prepared'].includes(item.status)
+      (['found', 'prepared'].includes(item.status) ||
+        (item.status === 'uncertain' &&
+          item.attemptRunId !== runId &&
+          run.recordOperation === 'execute' &&
+          run.recordId === item.id))
     )
       throw Error(
         'No submission was reserved for this record, so the app counts nothing as sent. A status a site shows without your own final submit click (for example Applied after a redirect to another site) is not a submission. If the page still offers a way to continue (a form, or a link to the site that takes the application), continue there and call reserve_automation_action right before the final submit click.',
       );
     if (
       run.kind !== 'run' ||
-      !['completed', 'uncertain', 'not_submitted'].includes(status) ||
+      !['completed', 'uncertain'].includes(status) ||
       !['executing', 'uncertain'].includes(item.status)
     )
-      throw Error('No action to verify was found');
+      throw Error('No reserved action was found for this record');
     if (item.status === 'executing' && run.actionId !== item.id)
       throw Error('The action does not belong to this run');
     if (run.recordId && run.recordId !== itemId)
@@ -636,32 +653,6 @@ export const recordMethods = {
       throw Error(
         'Observe the result page in the browser first; url must be the current page address.',
       );
-    if (status === 'not_submitted') {
-      if (
-        run.recordOperation !== 'verify' ||
-        run.recordId !== item.id ||
-        item.status !== 'uncertain' ||
-        page?.url !== proofUrl
-      )
-        throw Error(
-          'A not-submitted result can only be reported in an assigned record verification',
-        );
-      const proof = validateNotSubmitted(item, notSubmittedProof, page),
-        at = this.now();
-      return this.putResult(
-        {
-          ...item,
-          status: item.proposal ? 'prepared' : 'found',
-          approvedDigest: null,
-          requiresReview: true,
-          evidence: boundedText(evidence, 'Result evidence', 4000),
-          proofUrl,
-          verifiedAt: at,
-          notSubmitted: {...proof, at, runId, attemptRunId: item.attemptRunId, digest: item.digest},
-        },
-        {run: {...run, verifiedNotSubmitted: item.id}},
-      );
-    }
     return this.putResult(
       {
         ...item,

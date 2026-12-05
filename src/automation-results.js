@@ -14,6 +14,7 @@ import {scoreBreakdown, ruleSummary} from './score-breakdown.js';
 import {decidingRule, shortRule} from './hard-rules.js';
 import {devToolsAvailable} from './agent-trace.js';
 import {recordDevPanel} from './record-dev-panel.js';
+import {recordApplicantSystem} from '../app/templates/job-search/applicant-systems.mjs';
 
 // A listing's contacts in its row: once a search ran, the people it found
 // (or its state) replace "Find contacts"; each opens the Contacts page.
@@ -90,6 +91,17 @@ const source = (result) => {
     return 'Source';
   }
 };
+// A column's value for display, sorting, filtering and grouping. The source and
+// applicant system come from the record's addresses, the others from its cells.
+const columnValue = (result, key) =>
+  key === 'title'
+    ? result.title
+    : key === 'source'
+      ? source(result)
+      : key === 'ats'
+        ? (recordApplicantSystem(result) ?? result.cells?.ats)
+        : result.cells?.[key];
+const atsColumn = {key: 'ats', label: 'ATS', type: 'text'};
 const tabIdentity = (tabs) =>
   JSON.stringify(
     tabs
@@ -154,6 +166,28 @@ const storedSort = (id) => {
     return null;
   }
 };
+// Company, applicant system and grouping filters are remembered per automation too.
+const viewStorageKey = (id) => 'recordView:' + id;
+const storedView = (id) => {
+  try {
+    const value = JSON.parse(localStorage.getItem(viewStorageKey(id)));
+    return {
+      company: typeof value?.company === 'string' ? value.company : '',
+      ats: typeof value?.ats === 'string' ? value.ats : '',
+      group: typeof value?.group === 'string' ? value.group : '',
+    };
+  } catch {
+    return {company: '', ats: '', group: ''};
+  }
+};
+// Text compared for grouping and filtering: case and spacing do not split a company.
+const groupKey = (value) =>
+  String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLocaleLowerCase('en-GB');
+// The filter and group value of an empty cell; trimmed text never starts with a space.
+const NO_VALUE = ' none';
 // Empty or non-numeric values sort last.
 const sortNumber = (value) =>
   value == null || String(value).trim() === '' || !Number.isFinite(Number(value))
@@ -201,6 +235,11 @@ export function automationResultsTable(
     sort = null,
     direction = -1,
     filterValue = 'all',
+    // Company and applicant system filters hold a groupKey; '' shows all, NO_VALUE empty cells.
+    companyValue = '',
+    atsValue = '',
+    // The column whose values group the rows; '' keeps one sorted list.
+    groupBy = '',
     detailId = null,
     cursorId = null,
     pageSize = storedPageSize() ?? 25,
@@ -343,7 +382,36 @@ export function automationResultsTable(
   scoreMinimum.placeholder = 'All';
   scoreMinimum.setAttribute('aria-label', 'Score limit');
   scoreFilter.append(el('span', 'Score'), scoreComparison, scoreMinimum);
-  toolbar.append(search, scoreFilter, pageSizeSelect);
+  const companySelect = el('select'),
+    atsSelect = el('select'),
+    groupSelect = el('select');
+  companySelect.id = 'automation-result-company';
+  companySelect.setAttribute('aria-label', 'Filter by company');
+  atsSelect.id = 'automation-result-ats';
+  atsSelect.setAttribute('aria-label', 'Filter by applicant tracking system');
+  groupSelect.id = 'automation-result-group';
+  groupSelect.setAttribute('aria-label', 'Group records');
+  const saveView = () => {
+    try {
+      localStorage.setItem(
+        viewStorageKey(data.automation.id),
+        JSON.stringify({company: companyValue, ats: atsValue, group: groupBy}),
+      );
+    } catch {}
+  };
+  companySelect.onchange =
+    atsSelect.onchange =
+    groupSelect.onchange =
+      () => {
+        companyValue = companySelect.value;
+        atsValue = atsSelect.value;
+        groupBy = groupSelect.value;
+        saveView();
+        page = 1;
+        shownOrder = [];
+        render();
+      };
+  toolbar.append(search, companySelect, atsSelect, scoreFilter, groupSelect, pageSizeSelect);
   root.previousElementSibling.append(toolbar);
   // Details open in a side panel so the table keeps its layout.
   const drawer = el('aside', null, 'record-drawer'),
@@ -782,15 +850,74 @@ export function automationResultsTable(
           (scoreComparison.value === 'lt' ? Number(score) < threshold : Number(score) > threshold))
       );
     };
+    const columns = data.automation.table?.columns ?? [
+      {key: 'source', label: 'Source', type: 'text'},
+      {key: 'title', label: 'Record', type: 'text'},
+    ];
+    // Every column has its own sortable header. The title leads, the other text
+    // columns follow it, and the source with the applicant system closes them.
+    const hasAts = data.results.some((r) => recordApplicantSystem(r)),
+      plainText = (c) => c.type === 'text' && !['title', 'source'].includes(c.key),
+      shown = [
+        ...columns.filter((c) => c.key === 'title'),
+        ...columns.filter(plainText),
+        ...columns.filter((c) => c.key === 'source'),
+        ...(hasAts && !columns.some((c) => c.key === 'ats') ? [atsColumn] : []),
+        ...columns.filter((c) => !['title', 'source'].includes(c.key) && !plainText(c)),
+      ];
+    // The company and applicant system filters list the values found, with counts.
+    const valueOf = (r, key) => groupKey(columnValue(r, key)) || NO_VALUE,
+      valueOptions = (select, key, value, all, none) => {
+        const found = new Map();
+        for (const r of data.results) {
+          const k = valueOf(r, key),
+            entry = found.get(k) ?? {label: String(columnValue(r, key) ?? '').trim(), count: 0};
+          entry.count++;
+          found.set(k, entry);
+        }
+        if (value && !found.has(value)) found.set(value, {label: value, count: 0});
+        const options = [
+          ['', all],
+          ...[...found]
+            .filter(([k]) => k !== NO_VALUE)
+            .sort((a, b) => collator.compare(a[1].label, b[1].label))
+            .map(([k, entry]) => [k, `${entry.label} (${entry.count})`]),
+          ...(found.has(NO_VALUE) ? [[NO_VALUE, `${none} (${found.get(NO_VALUE).count})`]] : []),
+        ];
+        if (changed(select, JSON.stringify(options)))
+          select.replaceChildren(...options.map(([v, label]) => new Option(label, v)));
+        select.value = value;
+      };
+    const hasCompany = shown.some((c) => c.key === 'company');
+    companySelect.hidden = !hasCompany;
+    atsSelect.hidden = !hasAts;
+    if (hasCompany)
+      valueOptions(companySelect, 'company', companyValue, 'All companies', 'Company not given');
+    if (hasAts) valueOptions(atsSelect, 'ats', atsValue, 'All ATS', 'No ATS detected');
+    const groupOptions = [
+      ['', 'No grouping'],
+      ...shown
+        .filter((c) => c.type === 'text' && c.key !== 'title')
+        .map((c) => [c.key, 'Group by ' + c.label]),
+    ];
+    if (!groupOptions.some(([key]) => key === groupBy)) groupBy = '';
+    if (changed(groupSelect, JSON.stringify(groupOptions)))
+      groupSelect.replaceChildren(...groupOptions.map(([v, label]) => new Option(label, v)));
+    groupSelect.value = groupBy;
+    groupSelect.hidden = groupOptions.length < 2;
     const results = data.results.filter(
       (r) =>
         matchesScore(r) &&
         matchesFilter(r, filterValue) &&
+        (!hasCompany || !companyValue || valueOf(r, 'company') === companyValue) &&
+        (!hasAts || !atsValue || valueOf(r, 'ats') === atsValue) &&
         query.every((q) =>
           [
             r.title,
             r.summary,
             r.url,
+            source(r),
+            recordApplicantSystem(r) ?? '',
             ...Object.values(r.cells ?? {}),
             recordState(r, data.definition).label,
             recordOperationStatus(r)?.label ?? '',
@@ -807,23 +934,12 @@ export function automationResultsTable(
             .map((result) => result.id)
         : [],
     );
-    const columns = data.automation.table?.columns ?? [
-      {key: 'source', label: 'Source', type: 'text'},
-      {key: 'title', label: 'Record', type: 'text'},
-    ];
-    // Source and short text columns read as one line under the title, so the
-    // table needs fewer columns and rarely scrolls sideways.
-    const hasTitle = columns.some((c) => c.key === 'title'),
-      folded = hasTitle
-        ? columns.filter((c) => c.key === 'source' || (c.type === 'text' && c.key !== 'title'))
-        : [],
-      shown = columns.filter((c) => !folded.includes(c));
     if (!['status', 'updatedAt', ...shown.map((c) => c.key)].includes(sort)) {
       sort = shown.some((c) => c.key === 'score') ? 'score' : 'updatedAt';
       direction = -1;
     }
     const numericColumn = (key) =>
-      key === 'updatedAt' || ['number', 'money'].includes(columns.find((c) => c.key === key)?.type);
+      key === 'updatedAt' || ['number', 'money'].includes(shown.find((c) => c.key === key)?.type);
     const numeric = numericColumn(sort) || sort === 'status',
       states = data.definition?.records?.states ?? [];
     // Status follows the workflow order of the states, not their labels.
@@ -835,11 +951,9 @@ export function automationResultsTable(
       const raw =
         sort === 'updatedAt'
           ? recordActivityAt(r)
-          : sort === 'title'
-            ? r.title
-            : sort === 'score' && r.assessment
-              ? r.assessment.score
-              : r.cells?.[sort];
+          : sort === 'score' && r.assessment
+            ? r.assessment.score
+            : columnValue(r, sort);
       return numeric ? sortNumber(raw) : String(raw ?? '').trim() || null;
     };
     const priority = (result) => (recordNeedsAnswer(result) ? 0 : recordIsWorking(result) ? 1 : 2);
@@ -869,12 +983,43 @@ export function automationResultsTable(
         if (held.has(r.id)) results[index] = known[next++];
       });
     }
+    // Grouped rows follow each other; a group takes the place of its first sorted
+    // row, so the sort still orders the groups and the rows inside them.
+    const grouping = shown.find((c) => c.key === groupBy),
+      groups = new Map();
+    if (grouping) {
+      for (const r of results) {
+        const k = valueOf(r, groupBy);
+        if (!groups.has(k))
+          groups.set(k, {
+            label: String(columnValue(r, groupBy) ?? '').trim() || grouping.label + ' not given',
+            rows: [],
+          });
+        groups.get(k).rows.push(r);
+      }
+      results.splice(0, results.length, ...[...groups.values()].flatMap((g) => g.rows));
+    }
     shownOrder = results.map((r) => r.id);
-    const pinned = results.filter((r) => priority(r) < 2).length;
+    // Pinned records lead their group when grouped, so the note would mislead.
+    const pinned = grouping ? 0 : results.filter((r) => priority(r) < 2).length;
     const pages = Math.max(1, Math.ceil(results.length / pageSize));
     page = Math.min(page, pages);
     const start = (page - 1) * pageSize,
       visible = results.slice(start, start + pageSize);
+    // A heading row opens each group on the page, with the group's record count.
+    const headings = new Map();
+    if (grouping)
+      visible.forEach((r, index) => {
+        const k = valueOf(r, groupBy),
+          before = results[start + index - 1];
+        if (index && valueOf(visible[index - 1], groupBy) === k) return;
+        headings.set(r.id, {
+          id: 'group:' + k + ':' + index,
+          label: groups.get(k).label,
+          count: groups.get(k).rows.length,
+          continued: Boolean(before) && valueOf(before, groupBy) === k,
+        });
+      });
     const selectable = Boolean(
         data.definition.recordOperations?.score || api.automationRecordsDelete,
       ),
@@ -1079,6 +1224,7 @@ export function automationResultsTable(
           ])
         : [['', JSON.stringify([Boolean(data.results.length)])]],
     );
+    for (const heading of headings.values()) rowKeys.set(heading.id, JSON.stringify(heading));
     const kept = new Set(),
       placed = new Set();
     for (const [id, key] of rowKeys) {
@@ -1125,6 +1271,24 @@ export function automationResultsTable(
       }
     }
     for (const result of visible) {
+      const group = headings.get(result.id);
+      if (group && !reuse(group.id)) {
+        const row = el('tr', null, 'record-group-row'),
+          cell = el('th'),
+          label = el('span', null, 'record-group-label');
+        cell.scope = 'rowgroup';
+        cell.colSpan = tableColumns.length;
+        label.append(
+          el('strong', group.label),
+          el('span', group.count === 1 ? '1 record' : group.count + ' records'),
+          ...(group.continued ? [el('span', 'continued')] : []),
+        );
+        label.title = group.label;
+        cell.append(label);
+        row.append(cell);
+        place(row);
+        rows.set(group.id, {key: rowKeys.get(group.id), row});
+      }
       if (reuse(result.id)) continue;
       const progress = recordOperationStatus(result),
         requesting = requests.has(data.automation.id + ':' + result.id),
@@ -1215,15 +1379,7 @@ export function automationResultsTable(
           }
           cell.append(heading);
           const meta = el('div', null, 'record-meta');
-          for (const column of folded) {
-            const text =
-              column.key === 'source' ? source(result) : String(result.cells?.[column.key] ?? '');
-            if (!text.trim()) continue;
-            const part = el('span', text);
-            part.title = column.label + ': ' + text;
-            meta.append(part);
-          }
-          if (folded.some((c) => c.key === 'source')) {
+          if (columns.some((c) => c.key === 'source')) {
             const star = button(
               result.starred ? '★' : '☆',
               async () => {
@@ -1313,7 +1469,9 @@ export function automationResultsTable(
             cell.append(el('small', 'Old method · rescore', 'record-score-stale'));
         } else {
           row.append(
-            recordCell(column, result.cells?.[column.key], {openLink: (url) => api.openLink(url)}),
+            recordCell(column, columnValue(result, column.key), {
+              openLink: (url) => api.openLink(url),
+            }),
           );
           continue;
         }
@@ -1349,15 +1507,6 @@ export function automationResultsTable(
             'automation-trial-label',
           ),
         );
-      // A record sent back after an unsent attempt looks new without this label.
-      if (result.notSubmitted && ['found', 'prepared'].includes(result.status)) {
-        const label = el('span', 'Not submitted · earlier attempt', 'automation-trial-label');
-        label.title =
-          result.notSubmitted.kind === 'user'
-            ? 'You reported that the earlier attempt was not submitted. It can be sent again.'
-            : 'Verification found that the earlier attempt was not submitted. It can be sent again.';
-        state.append(label);
-      }
       const activityAt = recordActivityAt(result),
         date = el('time', relativeTime(activityAt));
       date.dateTime = new Date(activityAt).toISOString();
@@ -1543,11 +1692,7 @@ export function automationResultsTable(
           );
         retry.dataset.recordRetry = result.id;
         retry.disabled = busy || requesting || op.disabled;
-        retry.title =
-          op.reason ??
-          (op.kind === 'verify'
-            ? 'Verify the outcome of the action before resending it.'
-            : 'Retry the last unfinished action.');
+        retry.title = op.reason ?? 'Retry the last unfinished action.';
         // The user may apply although the listing or form excludes them; the
         // agent still answers every question truthfully. A plain retry would
         // stop on the same requirement, so this card offers only this button.
@@ -1622,9 +1767,9 @@ export function automationResultsTable(
           (op.kind === 'execute'
             ? 'The agent fills the form with the saved information and submits the application. If anything is missing, it asks all at once.'
             : '');
-        // Verifying is the way out of an unclear outcome, so it stays next to the reason.
+        // Sending again is the way out of an unclear outcome, so it stays next to the reason.
         const target =
-          problem && op.kind === 'verify' && !recordAction.retryOperation
+          problem && result.status === 'uncertain' && !recordAction.retryOperation
             ? problemActions
             : nextStep
               ? next
@@ -1810,8 +1955,9 @@ export function automationResultsTable(
       drawerMeta.replaceChildren(
         ...[
           ['Source', source(result)],
+          ['ATS', recordApplicantSystem(result)],
           ...columns
-            .filter((c) => !['source', 'title', 'score'].includes(c.key))
+            .filter((c) => !['source', 'ats', 'title', 'score'].includes(c.key))
             .map((c) => [c.label, result.cells?.[c.key]]),
         ]
           .filter(([, value]) => String(value ?? '').trim())
@@ -1916,6 +2062,8 @@ export function automationResultsTable(
     showRecord(id) {
       if (!data?.results.some((r) => r.id === id)) return;
       search.value = scoreMinimum.value = '';
+      companyValue = atsValue = '';
+      saveView();
       filterValue = filterChips.has('attention') ? 'attention' : 'all';
       detailId = cursorId = id;
       page = 1;
@@ -1937,6 +2085,11 @@ export function automationResultsTable(
         scrollLeft = 0;
         page = 1;
         ({key: sort, direction} = storedSort(snapshot.automation.id) ?? {key: null, direction: -1});
+        ({
+          company: companyValue,
+          ats: atsValue,
+          group: groupBy,
+        } = storedView(snapshot.automation.id));
         shownOrder = [];
         scoreMinimum.value = '';
         scoreComparison.value = 'gt';

@@ -111,12 +111,12 @@ export const SUBMIT_SCREENSHOT_NOTE =
 
 export function submissionGuidance(submission) {
   if (submission.verification)
-    return 'A verification challenge (CAPTCHA) appeared after the click. Do not solve it, do not click submit again. Call record_automation_outcome with status=uncertain, then finish_automation_run with status=blocked; the app asks the user to solve it in the open tab and to report the outcome.';
+    return 'A verification challenge (CAPTCHA) appeared after the click. Do not solve it, do not click submit again. Call record_automation_outcome with status=uncertain, then finish_automation_run with status=blocked; the app reports a technical error and the record can be sent again.';
   switch (submission.outcome) {
     case 'confirmed':
       return 'The page shows a confirmation. Call record_automation_outcome with status=completed and this quote as evidence.';
     case 'error':
-      return 'The site reported a submission error. Do not click submit again. Call record_automation_outcome with status=uncertain and this quote as evidence; the app asks the user for the real outcome.';
+      return 'The site reported a submission error. Do not click submit again. Call record_automation_outcome with status=uncertain and this quote as evidence; the app reports a technical error and the record can be sent again.';
     case 'validation':
       return 'The form reports a missing or invalid field. Fix only that field, then click submit once more.';
     default:

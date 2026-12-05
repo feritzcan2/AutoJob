@@ -81,7 +81,7 @@ export class SiteWaitError extends Error {
 export const APPLY_LANE = 'apply',
   CONTACTS_LANE = 'contacts';
 export const runSiteLane = (run) =>
-  ['prepare', 'execute', 'verify'].includes(run?.recordOperation)
+  ['prepare', 'execute'].includes(run?.recordOperation)
     ? APPLY_LANE
     : run?.recordOperation === 'contacts'
       ? CONTACTS_LANE
@@ -96,6 +96,7 @@ export class SiteAccess {
     Object.assign(this, {db, now, changed});
     this.incidents = new Map();
     this.paced = new Map();
+    this.navigations = new Map();
     this.rests = new Map();
     this.requests = new Map();
     this.failures = new Map();
@@ -300,6 +301,17 @@ export class SiteAccess {
       next,
     ]);
     return next - now;
+  }
+  // A navigation that left for the site now (RAM only).
+  navigated(url) {
+    this.navigations.set(siteKey(url), this.now());
+  }
+  // Milliseconds until the site's last navigation is PACE_MIN old. A page open
+  // paced before it queued for the browser may run after a later slot; this
+  // keeps two navigations of a site from leaving back to back.
+  spacing(url) {
+    const last = this.navigations.get(siteKey(url));
+    return last === undefined ? 0 : Math.max(0, last + PACE_MIN - this.now());
   }
   // A person reading postings stops now and then. After a run of `views`
   // page views under `key` (a random count in that range) the next view waits

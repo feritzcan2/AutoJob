@@ -546,9 +546,17 @@ export class JevBrowser {
   // Chrome restores a minimized window whenever a tab is added to it, and only
   // window.open from an owned page reaches the exact Jev window. A finished
   // task tab therefore stays open as a blank spare; the next task navigates it,
-  // which leaves a minimized window minimized. Other tabs are closed.
+  // which leaves a minimized window minimized. In a window the user can see a
+  // blank tab is only clutter, so the tab closes, and so do earlier spares.
   async retireTab(slot, reason) {
-    if (this.connection === 'existing' && this.spareTabs.size < MAX_SPARE_TABS)
+    const minimized =
+      this.connection === 'existing' &&
+      (await this.transport
+        ?.windowStateOf?.(slot.id)
+        .then((state) => state === 'minimized')
+        .catch(() => false));
+    if (this.connection === 'existing' && !minimized) await this.closeSpareTabs();
+    if (minimized && this.spareTabs.size < MAX_SPARE_TABS)
       try {
         await slot.page.goto('about:blank', {timeout: 5000});
         if (slot.page.url() === 'about:blank') {
@@ -576,6 +584,16 @@ export class JevBrowser {
     slot.closeReason = reason;
     await slot.page.close({runBeforeUnload: false});
     this.forgetTab(slot.id);
+  }
+  async closeSpareTabs() {
+    for (const id of [...this.spareTabs]) {
+      const slot = this.tabs.get(id);
+      this.spareTabs.delete(id);
+      if (!slot || slot.page.isClosed()) continue;
+      slot.closeReason = 'spare';
+      await slot.page.close({runBeforeUnload: false}).catch(() => {});
+      this.forgetTab(id);
+    }
   }
   takeSpareTab() {
     for (const id of this.spareTabs) {
@@ -701,9 +719,17 @@ export class JevBrowser {
     return value;
   }
   async navigate(slot, url) {
-    // Paced sites wait their turn before the request leaves; cancellable.
-    const gap = this.siteAccess?.pace?.(url) ?? 0;
+    // Paced sites wait their turn before the request leaves; cancellable. A
+    // page open that took its slot before it queued for the browser keeps only
+    // the minimum spacing after the site's last navigation, since the queue
+    // may run it after a later slot.
+    const prepaced = this.pacedUrl === url;
+    this.pacedUrl = null;
+    const gap = prepaced
+      ? (this.siteAccess?.spacing?.(url) ?? 0)
+      : (this.siteAccess?.pace?.(url) ?? 0);
     if (gap > 0) await pause(gap, undefined, {signal: this.abort.signal});
+    this.siteAccess?.navigated?.(url);
     const token = this.siteAccess?.begin(url);
     slot.accessProbe = {url, token};
     slot.http = null;
@@ -1256,6 +1282,7 @@ export class JevBrowser {
       this.readSignal = signal;
       this.readSignal.throwIfAborted();
       this.siteLane = state.siteLane;
+      this.pacedUrl = state.pacedUrl ?? null;
       if (name === 'browser_open_page') {
         checkedUrl(args.url);
         const wait = this.siteAccess?.status(args.url);
@@ -2042,6 +2069,7 @@ export class JevBrowser {
       await releaseRendering?.();
       if (this.readSignal === signal) this.readSignal = null;
       this.siteLane = undefined;
+      this.pacedUrl = null;
     }
   }
   async focus(id) {

@@ -134,6 +134,11 @@ export const userCoverLetter = ({path: file, text}) =>
     LETTER_GREETING.test(text.slice(0, 600)) &&
     LETTER_CLOSING.test(text));
 
+// The text of one document in the workspace, such as the user's cover letter
+// for every application.
+export const workspaceDocumentText = async (workspace, relative) =>
+  (await documentText(await documentPath(workspace, relative))).trim();
+
 // Cover letters among the user's own documents, the model for the letters the
 // app writes. Agent-written letters are never included.
 export async function loadUserCoverLetters(db, id, {limit = 3} = {}) {

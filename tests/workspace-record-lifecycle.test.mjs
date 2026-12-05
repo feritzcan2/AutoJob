@@ -171,15 +171,14 @@ test('old or changed Telegram buttons refresh without granting new authority', a
   assert.notEqual(f.button().callback_data, old);
 });
 
-test('Telegram dispatches uncertain records only to verification and respects disabled template operations', async (t) => {
+test('Telegram sends uncertain records again and respects disabled template operations', async (t) => {
   const f = await fixture(t);
   f.db.putResult({...f.item, status: 'uncertain'});
-  f.db.put({...f.db.get(f.id), reviewedRevision: null, trial: null, endAt: 1});
   const result = await f.bot.queueNotification(f.callback(f.button().callback_data));
   await settle();
-  assert.match(result.text, /verification queue/);
-  assert.equal(f.launches[0].recordOperation, 'verify');
-  assert.throws(() => f.db.reserve(f.id, f.launches[0].id, f.item.id));
+  assert.match(result.text, /action queue/);
+  assert.equal(f.launches[0].recordOperation, 'execute');
+  assert.equal(f.db.reserve(f.id, f.launches[0].id, f.item.id).reserved, true);
   await f.runtime.pause(f.id);
   const saved = f.db.saveTemplate({...f.db.template('custom'), recordOperations: false}),
     other = f.db.create(saved.id);

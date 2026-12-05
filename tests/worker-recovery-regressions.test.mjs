@@ -64,7 +64,7 @@ function fixture(t) {
   };
 }
 
-test('workspace stop cancels queued submissions before waiting for slow workers', async (t) => {
+test('workspace stop holds queued submissions before waiting for slow workers', async (t) => {
   const f = fixture(t),
     {runtime, id} = f;
   for (const item of f.items) await runtime.runRecord(id, item.id, 'execute', {direct: true});
@@ -95,11 +95,11 @@ test('workspace stop cancels queued submissions before waiting for slow workers'
       1,
       'A free worker cannot start a queued submission during stop',
     );
-    for (const item of f.items.slice(1))
-      assert.equal(
-        runtime.queue.list(id).find((task) => task.recordId === item.id).state,
-        'cancelled',
-      );
+    for (const item of f.items.slice(1)) {
+      const task = runtime.queue.list(id).find((t) => t.recordId === item.id);
+      assert.equal(task.state, 'pending');
+      assert.equal(task.heldByStop, true);
+    }
   } finally {
     release();
     await stopping;
@@ -165,7 +165,7 @@ test('stop waits for every closure after one fails and concurrent starts cannot 
   assert.equal(runtime.slots(id).length, 1);
   assert.equal(
     runtime.queue.list(id).find((task) => task.recordId === f.items[2].id).state,
-    'cancelled',
+    'pending',
   );
   f.closing.clear();
   await runtime.pause(id);

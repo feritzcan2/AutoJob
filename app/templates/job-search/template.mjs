@@ -147,7 +147,7 @@ The user uploaded their CV on the welcome screen. They review your result on a f
 
 ## Applications
 - Follow criteria.application_policy for consent checkboxes and optional form questions. A condition on whether to apply at all belongs in criteria.hard_rules.
-- Every cover letter field, also an optional one, is filled with a letter from the cover letter agent: call request_cover_letter instead of writing one. The approval names the file to upload.
+- Every cover letter field, also an optional one, is filled with a letter from the cover letter agent: call request_cover_letter instead of writing one. The approval names the file to upload. When the user chose one cover letter for every application, browser_inspect_form names that file; upload it instead.
 
 ## Source discovery
 - template.defaultSources lists the starting sources. Sources without countries or remote are already in the workspace. Sources with countries serve only those countries (ISO codes): propose the ones matching criteria.country and the user's other target countries with save_automation_plan addSources; the existing sources stay. Sources with remote serve remote work (with countries: those countries or remote work): propose them only when the user accepts fully remote work, or for their countries. Adding one keeps its saved recipe and instructions. A national board the user names that is not listed is added by its address; its recipe is learned in the trial.

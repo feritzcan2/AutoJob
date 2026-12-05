@@ -406,12 +406,16 @@ test('records waiting on the user reach a sidebar page; other stopped records do
   const record = (id, extra) => ({id, title: id, status: 'prepared', updatedAt: 1, ...extra});
   const results = [
     record('stopped', {
-      recordAction: {lastTask: {kind: 'execute', state: 'blocked', at: 2, blocker}},
+      recordAction: {
+        lastTask: {kind: 'execute', state: 'blocked', at: 2, blocker},
+        retryOperation: {kind: 'execute', direct: true, disabled: false, reason: null},
+      },
     }),
     record('unclear', {
       status: 'uncertain',
       recordAction: {
         lastTask: {kind: 'execute', state: 'completed', at: 2, summary: 'No confirmation.'},
+        operation: {kind: 'execute', label: 'Run', disabled: false, reason: null},
       },
     }),
     record('ineligible', {
@@ -475,16 +479,30 @@ test('records waiting on the user reach a sidebar page; other stopped records do
       message: 'The form needs an account.',
       next: 'Log in',
       canDismissRecord: true,
+      operation: {
+        kind: 'execute',
+        label: 'Retry',
+        input: {direct: true},
+        disabled: false,
+        reason: 'Retry the last unfinished action.',
+      },
     },
     {
       id: 'record-problem:unclear',
       kind: 'record_problem',
       recordId: 'unclear',
       name: 'unclear',
-      label: 'Outcome needs verification',
+      label: 'Outcome unclear',
       message: 'No confirmation.',
       next: undefined,
       canDismissRecord: true,
+      operation: {
+        kind: 'execute',
+        label: 'Send again',
+        input: {direct: true},
+        disabled: false,
+        reason: null,
+      },
     },
   ]);
 });

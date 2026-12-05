@@ -44,11 +44,7 @@ export const runMethods = {
       if (!['interview', 'trial', 'run'].includes(kind)) throw Error('Invalid run');
       if (kind !== 'interview' && a.profileUpdate)
         throw Error('A new task cannot start until the profile update completes.');
-      if (
-        kind !== 'interview' &&
-        !(taskId && this.store.workspaces.tasks.get(id, taskId).recordOperation === 'verify') &&
-        a.reviewedRevision !== a.revision
-      )
+      if (kind !== 'interview' && a.reviewedRevision !== a.revision)
         throw Error('Review and save the setup card first');
       if (
         !taskId &&
@@ -203,14 +199,6 @@ export const runMethods = {
           )
             throw Error(
               'The application is not finished. Record the real outcome with record_automation_outcome, or ask the missing question, before finishing.',
-            );
-          if (
-            run.recordOperation === 'verify' &&
-            item.status !== 'completed' &&
-            !(run.verifiedNotSubmitted === item.id && item.notSubmitted?.runId === run.id)
-          )
-            throw Error(
-              'The result is not verified yet; keep the uncertain state and report the blocker',
             );
         }
       if (status === 'partial' && (!run.sourceUrl || run.recordId || !run.scan?.pendingUrls.length))
@@ -396,15 +384,6 @@ export const runMethods = {
             completionState: status === 'timeout' ? 'failed' : status,
             summary,
           });
-      }
-      if (
-        status === 'completed' &&
-        run.recordOperation === 'verify' &&
-        run.verifiedNotSubmitted &&
-        run.taskId
-      ) {
-        const queue = this.store.workspaces.tasks;
-        queue.put({...queue.get(id, run.taskId), resumeRecordAfterVerification: true});
       }
       this.put(a);
       return this.run(runId);
