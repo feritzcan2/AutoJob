@@ -27,8 +27,12 @@ export function captureControls(slot, owner) {
             )
           : null;
       // Agent-facing names: the agent only has browser_interact operations.
+      // A search box (a skills or location prompt) lists its results after
+      // Enter: autocomplete types, searches and picks the option.
       const recommendedTool = field
-        ? 'browser_interact type'
+        ? item.search
+          ? 'browser_interact autocomplete'
+          : 'browser_interact type'
         : item.nativeSelect
           ? 'browser_interact select'
           : item.choice

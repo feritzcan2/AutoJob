@@ -19,10 +19,12 @@ export const withBrowserTurn = (turn, run) => (turn ? turns.run(turn, run) : run
 export const outsideBrowserTurn = (run) => turns.exit(run);
 
 export class BrowserBusyError extends Error {
-  /** @param {number} waitedMs */
-  constructor(waitedMs) {
+  /** @param {number} ms @param {'queue' | 'site'} [reason] */
+  constructor(ms, reason = 'queue') {
     super(
-      `Not run: the other agents of this workspace held the browser for ${Math.round(waitedMs / 1000)} s, so this call did nothing on the page. Repeat the same call; it keeps its place in line.`,
+      reason === 'site'
+        ? `Not run: this site's next page open is in ${Math.round(ms / 1000)} s (the app spaces page opens per site), so this call did nothing. Repeat the same call; it keeps its slot.`
+        : `Not run: the other agents of this workspace held the browser for ${Math.round(ms / 1000)} s, so this call did nothing on the page. Repeat the same call; it keeps its place in line.`,
     );
     this.code = 'BROWSER_BUSY';
   }

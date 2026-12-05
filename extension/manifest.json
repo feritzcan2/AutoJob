@@ -2,10 +2,10 @@
   "manifest_version": 3,
   "name": "AutoJob",
   "description": "Lets the AutoJob desktop app manage only the tabs it opens in this Chrome profile.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minimum_chrome_version": "125",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAySya+JC9/sZ17VwaQ5ov3P0oPzo5fArQ1XQwT46c9w24n/o5yttEiF4QUas9TMG0WfJISf+ODNP2dpjvR/XeLQH3uCoyz1cJF48cLdLaaPaFy8sKl/xjuZ1F/b5I9uthGNBrYx0sOsc6sAQOLDps4aPbxxwSCrRNJiDylo51fIvCngaBcVRvWfRZBrwEBuDUnng3btMsBuBH3vrZKVVWcVGHMM+r+TsJpKncudMx0zoghg4v9gBQzmHszpZXZpWEndYDADmZZoC5xwqBfhG7dshbesMafS7FSyKJGIHli0h8CnQGoVB/8e3Mlqzh8dKFC9bCJPvea2BWycjH34dMewIDAQAB",
   "icons": {"16": "icon-16.png", "48": "icon-48.png", "128": "icon-128.png"},
-  "permissions": ["debugger", "tabs", "storage", "webNavigation"],
+  "permissions": ["debugger", "storage", "webNavigation"],
   "background": {"service_worker": "background.js"}
 }

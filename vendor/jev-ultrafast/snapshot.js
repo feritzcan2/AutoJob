@@ -134,9 +134,10 @@
         const x=left+(right-left)*fx,y=top+(bottom-top)*fy,hit=hitAt(x,y);
         // A combobox's chosen value drawn over its input belongs to the same box.
         if (!hit || !contains(target,hit) && !(target===e && (contains(cache.combo(e)?.control,hit) || drawnByName(e,hit)))) continue;
-        // Clicking a link/button inside a label must not activate that control.
-        const interactive=closest(hit,'a[href],button,input,select,textarea,[role="link"],[role="button"]');
-        if (proxy && interactive && interactive!==e && contains(target,interactive)) continue;
+        // Clicking a link/button inside a label must not activate that control,
+        // also when the pointer lands a few pixels off the chosen point.
+        const inner=n=>{const i=n&&closest(n,'a[href],button,input,select,textarea,[role="link"],[role="button"]');return !!i&&i!==e&&contains(target,i);};
+        if (proxy && (inner(hit) || [[-4,-4],[4,-4],[-4,4],[4,4]].some(([dx,dy])=>inner(hitAt(x+dx,y+dy))))) continue;
         return {x,y};
       }
     }
@@ -449,6 +450,8 @@
     const node=identity(e);control_guards[node]=guard;
     controls.push({node,...fieldContext(e),label:choiceLabel(e,choice),role:rname,value:e.value??'',required:fieldContext(e)?.required??(e.required?true:null),...(choice?{choice}:{}),
       visible:!!cache.clickPoint(e),nativeSelect:e.tagName==='SELECT',optionCount:e.options?.length,
+      // A search box lists its results after Enter; the autocomplete operation presses it.
+      ...(e.tagName==='INPUT'&&(e.enterKeyHint==='search'||e.type==='search'||e.getAttribute('role')==='searchbox')?{search:true}:{}),
       // Option names let the agent find a select by what it offers (a date
       // order, a region) even when the select has no label of its own.
       ...(e.tagName==='SELECT'?{selectedLabel:e.selectedOptions[0]?.label??'',options:[...e.options].slice(0,12).map(o=>o.label)}:{}),

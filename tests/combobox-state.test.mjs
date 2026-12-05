@@ -279,3 +279,51 @@ test('announced suggestions that cannot be read are reported honestly, keeping t
   assert.equal(list.status, 'ready');
   assert.doesNotMatch(list.message, /text=""/);
 });
+
+// A search box (enterkeyhint=search) inside a form lists its results only
+// after Enter; choosing one adds a pill. Enter never submits the form.
+test('a search box is searched with Enter and its option chosen', async (t) => {
+  const browser = await launch(t);
+  if (!browser) return t.skip('Chrome is not available');
+  const page = await browser.newPage();
+  await page.setContent(`
+    <form id=f onsubmit="window.submitted = true; return false">
+      <label for=skills>Type to add skills</label>
+      <div style="position:relative">
+        <div id=chosen></div>
+        <input id=skills enterkeyhint=search placeholder=Search autocomplete=off>
+        <div id=popup></div>
+      </div>
+      <button type=submit>Submit application</button>
+    </form>
+    <script>
+      const input = document.getElementById('skills'), popup = document.getElementById('popup');
+      input.addEventListener('blur', () => setTimeout(() => (input.value = ''), 50));
+      input.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || !input.value) return;
+        popup.innerHTML = '<ul role=listbox style="position:absolute;top:100%;left:0;margin:0;background:#fff">' +
+          ['C Sharp (programming language)', 'C (programming language)']
+            .map((o) => '<li role=option tabindex=-1>' + o + '</li>').join('') + '</ul>';
+        for (const li of popup.querySelectorAll('li'))
+          li.addEventListener('click', () => {
+            document.getElementById('chosen').innerHTML =
+              '<ul role=listbox style="margin:0;padding:0;list-style:none"><li role=presentation><div role=option>' + li.textContent + '</div></li></ul>';
+            popup.innerHTML = '';
+          });
+      });
+    </script>`);
+  const {control, slot} = await observe(page, /add skills/);
+  assert.equal(control.search, true);
+  const result = await selectAutocomplete(
+    slot,
+    {controlId: 'c1', text: 'C#', option: 'C Sharp (programming language)'},
+    'o',
+    reader,
+  );
+  assert.equal(result.status, 'ready', result.message);
+  assert.equal(await page.evaluate(() => window.submitted ?? false), false);
+  assert.equal(
+    await page.evaluate(() => document.getElementById('chosen').textContent),
+    'C Sharp (programming language)',
+  );
+});

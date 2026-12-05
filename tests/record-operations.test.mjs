@@ -2416,7 +2416,7 @@ test('an execute run retires a record whose page says it is gone, only with a qu
         {evidence: gone, url: item3.url},
         {url: `https://elsewhere.test${listing.pathname}`, text: gone},
       ),
-    /observe the record page/,
+    /url must be the current page/,
   );
   const redirected = f3.db.closeRecord(
     f3.id,
@@ -2470,7 +2470,7 @@ test('an execute run completes a record whose page says the user already applied
       status: 'applied',
       evidence: 'The page shows "Application submitted" and "You applied on LinkedIn".',
     }),
-    /quote is not in the current page text/,
+    /quoted parts are not on the current page: "You applied on LinkedIn"/,
   );
   assert.equal(f.db.result(f.id, item.id).status, 'prepared');
   // Page lines joined with dashes, and a note with quoted page parts, are accepted.
@@ -2927,4 +2927,142 @@ test('a field error shown after the submit click is a validation result', async 
   assert.equal(result.submission.outcome, 'validation');
   assert.equal(result.submission.quote, 'Country: Select a country');
   assert.match(result.submission.guidance, /Fix only that field/);
+});
+
+test('a resend of an uncertain record that hands off to a closed listing records it closed', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const first = f.launches.at(-1);
+  f.db.reserve(f.id, first.id, item.id);
+  await f.finish(first, 'failed');
+  assert.equal(f.db.result(f.id, item.id).status, 'uncertain');
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1),
+    closed = 'This job is no longer accepting applications on our careers site';
+  const flow = handoffFlow(f, run, item, {
+    after: {url: 'https://employer.test/jobs/1', text: closed, clickTargets: []},
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await flow.call(f.id, run.id, 'reserve_automation_action', {itemId: item.id});
+  await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  await flow.call(f.id, run.id, 'record_automation_outcome', {status: 'closed', evidence: closed});
+  assert.equal(f.db.result(f.id, item.id).status, 'dismissed');
+});
+
+// A page whose text did not change is observed with fresh target ids; the
+// submit button is still recognised by its new id.
+test('a submit click is recognised after an observation with unchanged page text', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  let shown = false,
+    clicked = false;
+  const browser = {
+    currentUrl: async () => item.url,
+    call: async (_id, name) => {
+      if (name === 'browser_click') clicked = true;
+      const page = {
+        url: item.url,
+        text: clicked ? 'Gracias por tu candidatura' : 'Formulario\nNombre',
+        fillFields: clicked ? [] : [{fieldId: 'f1'}],
+        // The button appears with the second observation and keeps its id.
+        clickTargets: shown ? [{targetId: 'e2', label: 'Enviar candidatura'}] : [],
+      };
+      return {
+        jevPage: page,
+        content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+        action: {executed: true},
+      };
+    },
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser,
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  shown = true;
+  const again = await flow.call(f.id, run.id, 'browser_read', {});
+  assert.equal(again.textUnchanged, true);
+  await flow.call(f.id, run.id, 'reserve_automation_action', {itemId: item.id});
+  const result = await flow.call(f.id, run.id, 'browser_interact', {
+    operation: 'click',
+    ref: 'e2',
+  });
+  assert.equal(result.submission?.label, 'Enviar candidatura');
+});
+
+test('a submit refused because the email already has an account leaves the record unsent', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  let clicked = false;
+  const browser = {
+    currentUrl: async () => item.url,
+    call: async (_id, name) => {
+      if (name === 'browser_click') clicked = true;
+      const page = {
+        url: item.url,
+        text: clicked
+          ? 'Job Application\nWe already found an account with that e-mail address. Please use the e-mail to sign in to that account.'
+          : 'Job Application',
+        // The refusal dialog covers the form: no field is observed.
+        fillFields: clicked ? [] : [{fieldId: 'f1'}],
+        clickTargets: [{targetId: 'e1', label: 'Submit my application'}],
+      };
+      return {
+        jevPage: page,
+        content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+        action: {executed: true},
+      };
+    },
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser,
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await flow.call(f.id, run.id, 'reserve_automation_action', {itemId: item.id});
+  const result = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  assert.equal(result.submission.outcome, 'account');
+  assert.match(result.submission.guidance, /needs_login/);
+  await assert.rejects(
+    flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'}),
+    /asks to sign in/,
+  );
+  await assert.rejects(
+    flow.call(f.id, run.id, 'record_automation_outcome', {
+      status: 'uncertain',
+      evidence: 'An account exists.',
+    }),
+    /Nothing was sent/,
+  );
+  await flow.call(f.id, run.id, 'finish_automation_run', {
+    status: 'blocked',
+    summary: 'The site asks to sign in to the existing account.',
+    blocker: {
+      category: 'needs_login',
+      reason: 'The site has an account for this email and asks to sign in.',
+      userAction: 'Sign in on the open tab',
+    },
+  });
+  await f.runtime.finish(f.id, 'blocked', 'Stopped', run.workerId);
+  await settle();
+  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
+  assert.equal(row.status, 'prepared');
+  assert.equal(recordOperationStatus(row).label, 'Login needed');
 });

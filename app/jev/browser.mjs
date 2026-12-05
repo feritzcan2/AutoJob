@@ -72,6 +72,9 @@ export const TOOL_CANCEL_GRACE_MS = 5000;
 const UPLOAD_BUTTON =
   /upload|attach|browse|(?:add|select|choose) files?|resume|\bcv\b|lebenslauf|hochladen|anhängen|datei|yükle|dosya|document|unterlagen/i;
 const MAX_SPARE_TABS = 2;
+// The loaded document of a page: a reload starts an empty form, so the upload
+// budget of the previous document does not carry over.
+const pageDocument = (page) => page.evaluate(() => performance.timeOrigin).catch(() => 0);
 const CHALLENGE_GRACE_MS = 12000;
 // Served by the extension relay on loopback: chrome.debugger cannot navigate a
 // tab to a data: URL.
@@ -672,7 +675,14 @@ export class JevBrowser {
     if (
       !takeUploadAttempt(
         slot,
-        JSON.stringify([slot.page.url(), label, file, info.size, info.mtimeMs]),
+        JSON.stringify([
+          await pageDocument(slot.page),
+          slot.page.url(),
+          label,
+          file,
+          info.size,
+          info.mtimeMs,
+        ]),
       )
     )
       return {
@@ -2033,7 +2043,14 @@ export class JevBrowser {
               (name === path.basename(file)
                 ? selected[0].lastModified === Math.trunc(info.mtimeMs)
                 : await selectedFileMatches(upload.input, file));
-            const key = JSON.stringify([upload.url, upload.details, file, info.size, info.mtimeMs]);
+            const key = JSON.stringify([
+              await pageDocument(slot.page),
+              upload.url,
+              upload.details,
+              file,
+              info.size,
+              info.mtimeMs,
+            ]);
             if (alreadySelected)
               value = {
                 ...(await this.observe(slot)),
@@ -2072,14 +2089,22 @@ export class JevBrowser {
         }
       }
       const slot = this.tabs.get(value?.tabId);
+      // A caller that reads every page after an action (the automation worker)
+      // takes the action's own observation as the full document instead of
+      // reading the page a second time.
+      const documentAfter =
+        state.documentObservation && name !== 'browser_observe' && Boolean(value?.elements);
       if (slot) {
         value = presentObservation(
           slot,
           value,
-          args.scope === 'document'
+          args.scope === 'document' || documentAfter
             ? {full: true, standalone: true}
             : observationPolicy(name, args, value.status),
         );
+        // A page that redirects while being read keeps the plain observation;
+        // the caller then reads the page itself.
+        if (documentAfter) value = await documentObservation(slot, value).catch(() => value);
         if (name === 'browser_observe' && args.scope === 'document')
           value = await retryJevRead(slot.page, async (attempt) => {
             const observed = attempt

@@ -4,13 +4,16 @@ export function isResumeRejection(message = '') {
     message,
   );
 }
+// Some providers reject a resume only by printing it and exiting the terminal.
+const EXIT_REJECTIONS = {
+  codex: /Error:\s*Permission overrides are not supported when resuming a remote task\./i,
+  claude: /No conversation found with session ID/i,
+};
 export function rejectedResumeOnExit(active) {
+  const pattern = EXIT_REJECTIONS[active?.provider];
   return Boolean(
     active?.resumeId &&
-    active.provider === 'codex' &&
-    /Error:\s*Permission overrides are not supported when resuming a remote task\./i.test(
-      (active.resumeDiagnostic ?? '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''),
-    ),
+    pattern?.test((active.resumeDiagnostic ?? '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')),
   );
 }
 export async function startWithResumeRepair(

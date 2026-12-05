@@ -1025,3 +1025,62 @@ test('collector text cells skip values the site did not name', () => {
   ]);
   assert.deepEqual(automationTextCells({company: null, location: '  '}, table), []);
 });
+test('an action that brings its page reading along is not followed by a second read', async (t) => {
+  const {db, id} = fixture(t);
+  trial(db, id);
+  const run = db.begin(id, 'run'),
+    controller = new AbortController(),
+    url = 'https://example.com/homes',
+    calls = [];
+  let mode = 'document';
+  const page = (observationMode) => {
+    const jevPage = {
+      url,
+      observationMode,
+      clickTargets: [
+        {targetId: 't1', label: 'Show more homes'},
+        {targetId: 't2', label: 'Submit application'},
+      ],
+    };
+    return {
+      jevPage,
+      pageContext: {url, tabId: 'tab'},
+      content: [{type: 'text', text: `Page URL: ${url}\n${JSON.stringify(jevPage)}`}],
+      action: {executed: true},
+    };
+  };
+  const browser = {
+    async call(owner, name) {
+      calls.push(name);
+      return page(name === 'browser_snapshot' ? 'document' : mode);
+    },
+    currentUrl: async () => url,
+  };
+  const flow = automationWorkflow({
+    db,
+    run,
+    signal: controller.signal,
+    browser,
+    report: (id, runId, status, summary) => db.finish(id, runId, status, summary),
+  });
+  const step = async (args) => {
+    calls.length = 0;
+    await flow.call(id, run.id, 'browser_interact', args).catch(() => {});
+    return [...calls];
+  };
+  await flow.call(id, run.id, 'browser_read', {});
+  // The current observation names the target: no read before, none after.
+  assert.deepEqual(await step({operation: 'click', ref: 't1'}), ['browser_click']);
+  assert.deepEqual(await step({operation: 'type', ref: 'f1', text: 'Berlin'}), ['browser_type']);
+  // An action without the document reading is followed by a read.
+  mode = 'compact';
+  assert.deepEqual(await step({operation: 'click', ref: 't1'}), [
+    'browser_click',
+    'browser_snapshot',
+  ]);
+  // A click that may submit, or one on a target the observation does not name,
+  // reads the page first.
+  mode = 'document';
+  assert.equal((await step({operation: 'click', ref: 't2'}))[0], 'browser_snapshot');
+  assert.equal((await step({operation: 'click', ref: 'unknown'}))[0], 'browser_snapshot');
+});

@@ -33,12 +33,13 @@ registration fee).
 5. Permission justifications:
    - `debugger`: drives the tabs the app opened (reading pages, clicking,
      typing). It attaches only to those tabs; Chrome shows its "AutoJob" bar.
-   - `tabs`: opens, focuses and closes the app's own tabs.
    - `webNavigation`: notices pop-ups opened by the app's tabs so they belong
      to the app and stay in the background.
    - `storage`: remembers which tabs belong to the app across service-worker
      restarts.
-   - Host permissions: none.
+   - Host permissions and `tabs`: none. Opening, focusing and closing tabs
+     needs no permission; `tabs` only exposes tab URLs and titles, which the
+     extension never reads, and the store rejects it as unused.
 6. Privacy: the extension sends page content only to the AutoJob app on the
    same computer (`127.0.0.1`), never to a remote server. It collects no
    personal data for itself.

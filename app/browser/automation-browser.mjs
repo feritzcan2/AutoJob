@@ -290,7 +290,12 @@ export function automationBrowser(
         if (args.text !== undefined) parameters.text = args.text;
         if (args.option !== undefined) parameters.option = args.option;
       } else throw Error('Unsupported browser operation: ' + name);
-      const result = await native(id, tool, parameters, session, options);
+      // The worker reads the page after every action; the action brings that
+      // reading along instead of a second browser step.
+      const result = await native(id, tool, parameters, session, {
+        ...options,
+        ...(name === 'browser_snapshot' ? {} : {documentObservation: true}),
+      });
       tabId = result.page.tabId ?? tabId;
       restoreRecord = false;
       return observed(result);

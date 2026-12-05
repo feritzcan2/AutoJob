@@ -112,6 +112,15 @@ export async function captureVerificationTargets(slot) {
 }
 export async function clickVerificationCheckbox(slot, targetId, owner) {
   const t = slot.verificationTargets?.get(targetId);
+  // A verification checkbox observed earlier is the user's to tick now; a
+  // retry with a fresh id is no different from repeating the click.
+  if (!t && /^verify/.test(targetId) && slot.verificationTargets?.size)
+    return {
+      status: 'verification_handoff',
+      executed: false,
+      message:
+        'The verification checkbox changed since it was observed. Do not click it again. Finish blocked with blocker category verification so the user ticks it on the open tab; nothing was submitted.',
+    };
   if (!t) return null;
   if (t.owner !== owner) throw Error('A current verification target is required.');
   slot.verificationTargets.delete(targetId);

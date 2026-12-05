@@ -176,3 +176,23 @@ test('work that outlives the tool call has no turn', async () => {
   await held;
   assert.equal(await background, 'task step');
 });
+
+test('a page open past its turn returns unrun at once and keeps its site slot for the repeat', async () => {
+  const browser = new BrowserTools('/unused'),
+    worker = browser.forWorker('opener');
+  let slots = 0;
+  const access = {pace: () => (++slots, 300), status: () => null};
+  browser.clients.set('workspace', {client: {siteAccessFor: () => access, tabs: new Map()}});
+  const open = (budget) =>
+    withBrowserTurn({queueUntil: Date.now() + budget}, () =>
+      worker.paceBeforeQueue('workspace', 'browser_open_page', {url: 'https://site.test/job'}),
+    );
+  const started = Date.now();
+  await assert.rejects(open(20), {code: 'BROWSER_BUSY', message: /next page open is in/});
+  assert.ok(Date.now() - started < 100, 'it does not wait for a slot it cannot use');
+  await assert.rejects(open(20), {code: 'BROWSER_BUSY'});
+  assert.equal(slots, 1, 'the repeat keeps the slot it took');
+  assert.equal(await open(1000), 'https://site.test/job');
+  assert.ok(Date.now() - started >= 250, 'the open waits for its slot');
+  assert.equal(slots, 1);
+});

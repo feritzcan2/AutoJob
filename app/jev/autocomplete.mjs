@@ -81,7 +81,15 @@ export async function selectAutocomplete(slot, args, owner, reader) {
   const read = () =>
     input.evaluate((e) => {
       const c = window.__jevFast,
-        widget = c.autocomplete(e);
+        // A declared search box has no list until it is searched with Enter.
+        search =
+          e instanceof HTMLInputElement &&
+          (e.enterKeyHint === 'search' ||
+            e.type === 'search' ||
+            e.getAttribute('role') === 'searchbox'),
+        widget =
+          c.autocomplete(e) ??
+          (search ? {options: [], selectedLabels: [], editable: true, value: e.value} : null);
       if (!widget) return null;
       const guard = c.controlGuard(e);
       if (!guard) return null;
@@ -171,39 +179,90 @@ export async function selectAutocomplete(slot, args, owner, reader) {
     }
     let match,
       sawOptions = false;
+    // Reads the field until the wanted option (or, listing only, any option)
+    // shows or waiting() ends; returns a stop result when the field changed.
+    const poll = async (waiting) => {
+      do {
+        current = await read();
+        if (!current || !same(current.identity, initial.identity))
+          return await stop('stale', 'The field changed; nothing was selected.');
+        sawOptions ||= current.options.length > 0;
+        if (listOnly) {
+          if (current.options.length) return null;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          continue;
+        }
+        const matches = current.options.filter(
+          (o) => normalize(o.label) === normalize(args.option),
+        );
+        if (matches.length > 1)
+          return await stop(
+            'ambiguous',
+            'More than one option has the same name; nothing was selected.',
+            {
+              suggestions: current.options.map((o) => o.label).slice(0, 20),
+            },
+          );
+        if (matches.length === 1) {
+          match = matches[0];
+          return null;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      } while (waiting());
+      return null;
+    };
     // A site may announce suggestions, or mark the field expanded, before its
     // options can be read; wait somewhat longer then, still bounded.
     const started = Date.now();
-    const waiting = () =>
-      Date.now() < started + 2500 ||
-      (Date.now() < started + 6000 &&
-        !current.options.length &&
-        Boolean(current.announced || current.expanded));
-    do {
-      current = await read();
-      if (!current || !same(current.identity, initial.identity))
-        return await stop('stale', 'The field changed; nothing was selected.');
-      sawOptions ||= current.options.length > 0;
-      if (listOnly) {
-        if (current.options.length) break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        continue;
+    const stopped = await poll(
+      () =>
+        Date.now() < started + 2500 ||
+        (Date.now() < started + 6000 &&
+          !current.options.length &&
+          Boolean(current.announced || current.expanded)),
+    );
+    if (stopped) return stopped;
+    // A search box the page declares as one (enterkeyhint="search",
+    // type=search, role=searchbox) lists its results only after Enter. Press
+    // it once in the box that holds the typed query, then read again.
+    if (!match && !current.options.length && wrote && normalize(String(args.text ?? ''))) {
+      const searched = await slot.page
+        .evaluate(() => {
+          const e = document.activeElement;
+          if (
+            !(e instanceof HTMLInputElement) ||
+            !(
+              e.enterKeyHint === 'search' ||
+              e.type === 'search' ||
+              e.getAttribute('role') === 'searchbox'
+            ) ||
+            !e.value.trim()
+          )
+            return false;
+          // Enter in a search box inside a form must not submit that form.
+          const guard = (event) => event.preventDefault();
+          window.__jevSearchGuard = guard;
+          document.addEventListener('submit', guard, true);
+          return true;
+        })
+        .catch(() => false);
+      if (searched)
+        try {
+          await slot.page.keyboard.press('Enter');
+        } finally {
+          await slot.page
+            .evaluate(() => {
+              document.removeEventListener('submit', window.__jevSearchGuard, true);
+              delete window.__jevSearchGuard;
+            })
+            .catch(() => {});
+        }
+      if (searched) {
+        const pressed = Date.now();
+        const again = await poll(() => Date.now() < pressed + 4000);
+        if (again) return again;
       }
-      const matches = current.options.filter((o) => normalize(o.label) === normalize(args.option));
-      if (matches.length > 1)
-        return await stop(
-          'ambiguous',
-          'More than one option has the same name; nothing was selected.',
-          {
-            suggestions: current.options.map((o) => o.label).slice(0, 20),
-          },
-        );
-      if (matches.length === 1) {
-        match = matches[0];
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    } while (waiting());
+    }
     // A failed query can filter every shown option away. Clear it once and
     // read the unfiltered list, so the result names the real choices. Without
     // any option seen the query is kept: nothing shows that it filtered.

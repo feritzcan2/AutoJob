@@ -124,6 +124,18 @@ test('late CLI rejection is eligible for fresh recovery only on a resumed Codex 
   assert.equal(rejectedResumeOnExit({...active, resumeId: null}), false);
   assert.equal(rejectedResumeOnExit({...active, resumeDiagnostic: 'normal output'}), false);
 });
+test('Claude exiting because its saved conversation is missing is a rejected resume', () => {
+  const active = {
+    provider: 'claude',
+    resumeId: '7cd7c5e1-eea5-4b33-8e6f-601ffbf176ca',
+    resumeDiagnostic:
+      '\x1b[31mNo conversation found with session ID: 7cd7c5e1-eea5-4b33-8e6f-601ffbf176ca\x1b[0m',
+  };
+  assert.equal(rejectedResumeOnExit(active), true);
+  assert.equal(rejectedResumeOnExit({...active, resumeId: null}), false);
+  assert.equal(rejectedResumeOnExit({...active, provider: 'codex'}), false);
+  assert.equal(rejectedResumeOnExit({...active, resumeDiagnostic: 'normal output'}), false);
+});
 
 import {selectResume} from '../app/agents/resume.mjs';
 import {WorkspaceDatabase} from '../app/workspaces/database.mjs';

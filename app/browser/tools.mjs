@@ -19,8 +19,10 @@ const STEP_MS = 5 * 60000,
 // come one per agent turn, so scans still get the browser between them, while
 // each form field no longer waits behind scan page loads.
 const PRIORITY_LANES = new Set([APPLY_LANE, CONTACTS_LANE]);
-// How long a call that returned unrun keeps its place for the agent's repeat.
-const BOUNCE_MEMORY_MS = 10 * 60000;
+// How long a call that returned unrun keeps its place for the agent's repeat,
+// and a page open its site slot.
+const BOUNCE_MEMORY_MS = 10 * 60000,
+  PACE_SLOT_MEMORY_MS = 2 * 60000;
 
 // Every workspace uses one Jev-managed Chrome connection shared by its workers.
 export class BrowserTools {
@@ -36,6 +38,8 @@ export class BrowserTools {
     // Per workspace and worker: when the call that last returned unrun first
     // asked for the browser. The repeated call queues from that time.
     this.bounced = new Map();
+    // Per workspace, worker and address: the site slot a page open took.
+    this.paceSlots = new Map();
     this.connectionKeys = new Map();
     this.connections = new BrowserConnections({
       connect: async (id) => {
@@ -139,7 +143,7 @@ export class BrowserTools {
   async call(candidateId, name, args, sessionId, options) {
     const pacedUrl = await this.paceBeforeQueue(candidateId, name, args, options),
       step = {tool: name};
-    return this.enqueue(
+    const result = this.enqueue(
       candidateId,
       (signal) =>
         this.performCall(
@@ -153,6 +157,19 @@ export class BrowserTools {
         ),
       {info: step},
     );
+    // A page open that returned unrun keeps its site slot for the repeat.
+    if (pacedUrl)
+      result.then(
+        () => this.paceSlots.delete(this.paceKey(candidateId, pacedUrl)),
+        (error) => {
+          if (error?.code !== 'BROWSER_BUSY')
+            this.paceSlots.delete(this.paceKey(candidateId, pacedUrl));
+        },
+      );
+    return result;
+  }
+  paceKey(candidateId, url) {
+    return `${candidateId}/${this.workerId ?? 'main'}/${url}`;
   }
   // A page open waits for its site's pace before it queues, so the other
   // workers of the workspace do not wait through that gap. Returns the address
@@ -175,7 +192,28 @@ export class BrowserTools {
       [...(client.tabs?.values() ?? [])].some((s) => !s.page.isClosed() && s.page.url() === url)
     )
       return null;
-    const gap = access.pace(url);
+    // A repeat of a page open that returned unrun uses the slot it already
+    // took; a new slot each time would push it, and the site's other opens,
+    // further back.
+    const key = this.paceKey(candidateId, url),
+      held = this.paceSlots.get(key),
+      slot =
+        held !== undefined && held > Date.now() - PACE_SLOT_MEMORY_MS
+          ? held
+          : Date.now() + access.pace(url);
+    this.paceSlots.set(key, slot);
+    const gap = slot - Date.now(),
+      turn = currentBrowserTurn();
+    // A slot past the agent's patience returns unrun at once and stays kept.
+    if (turn?.queueUntil && !turn.executed && Date.now() + gap > turn.queueUntil) {
+      logStep('not_run', {
+        workspace: candidateId,
+        worker: this.workerId ?? 'main',
+        tool: name,
+        paceMs: gap,
+      });
+      throw new BrowserBusyError(gap, 'site');
+    }
     if (gap > 0) await pause(gap, undefined, this.signal ? {signal: this.signal} : undefined);
     return url;
   }
@@ -324,6 +362,7 @@ export class BrowserTools {
       automationFreshTab,
       automationResumeRecord,
       pacedUrl,
+      documentObservation,
     } = {},
     stepSignal,
     step = {},
@@ -382,6 +421,7 @@ export class BrowserTools {
         ...(automationFreshTab ? {automationFreshTab: true} : {}),
         ...(automationResumeRecord ? {automationResumeRecord: true} : {}),
         ...(pacedUrl ? {pacedUrl} : {}),
+        ...(documentObservation ? {documentObservation: true} : {}),
       });
       step.phases = client.phases;
     } catch (error) {

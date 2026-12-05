@@ -486,6 +486,7 @@ export const recordMethods = {
       // may now say the user already applied.
       if (
         !(
+          unsent ||
           ['found', 'prepared'].includes(item.status) ||
           (item.status === 'uncertain' && item.attemptRunId !== runId)
         ) ||
@@ -495,8 +496,14 @@ export const recordMethods = {
           `A submission was already started, so the record cannot be marked ${status}. Record uncertain.`,
         );
       const proofUrl = webUrl(url);
-      if (!page || !samePage(page.url, proofUrl))
-        throw Error('First observe the record page in the browser during this task.');
+      if (!page)
+        throw Error('First observe the page that shows this in the browser during this task.');
+      // The evidence may be on another page of the site (an application history);
+      // it is checked against the page the agent is on now.
+      if (!samePage(page.url, proofUrl))
+        throw Error(
+          `url must be the current page (${page.url}): the quote is checked against the page you are on now. Leave url out, or open the page that shows it first.`,
+        );
       const quote = boundedText(evidence, 'Page evidence', 600),
         // Letters and digits only: page lines joined with dashes, colons or
         // line breaks are still the same page text.
@@ -517,10 +524,15 @@ export const recordMethods = {
         verified =
           (words(quote).length >= 8 && onPage(quote)) ||
           (quoted.some((part) => words(part).length >= 8) && quoted.every(onPage));
-      if (!verified)
+      if (!verified) {
+        const missing = quoted.filter((part) => !onPage(part));
         throw Error(
-          `The quote is not in the current page text. Send only the page text that says ${status === 'applied' ? 'you already applied' : 'the listing is gone'}, copied word for word, or put each copied page part in double quotes.`,
+          (missing.length && missing.length < quoted.length
+            ? `These quoted parts are not on the current page: ${missing.map((m) => JSON.stringify(m)).join(', ')}. Quote only text of this page. `
+            : 'The quote is not in the current page text. ') +
+            `Send only the page text that says ${status === 'applied' ? 'you already applied' : 'the listing is gone'}, copied word for word, or put each copied page part in double quotes.`,
         );
+      }
       if (unsent) this.putRun(run);
       if (status === 'applied')
         return this.putResult({
@@ -662,7 +674,9 @@ export const recordMethods = {
       throw Error(
         run.submission?.outcome === 'validation'
           ? 'Nothing was sent: the last submit click only brought a field error and the form is still open. Fix that field and click submit once more, or ask the missing answer with ask_workspace_question and finish blocked; the app keeps the record unsent.'
-          : `Nothing was sent: your click after the reservation only opened ${new URL(run.handoff.url).host}, another site, and no final submit followed there. Continue the application on that site and click its final submit once. If it says the listing is no longer available, call record_automation_outcome with status=closed and that exact sentence as evidence.`,
+          : run.submission?.outcome === 'account'
+            ? 'Nothing was sent: the site refused the form because an account with this email already exists and asks to sign in. Do not record an outcome; finish blocked with blocker category needs_login so the user signs in on the open tab.'
+            : `Nothing was sent: your click after the reservation only opened ${new URL(run.handoff.url).host}, another site, and no final submit followed there. Continue the application on that site and click its final submit once. If it says the listing is no longer available, call record_automation_outcome with status=closed and that exact sentence as evidence.`,
       );
     if (run.recordId && run.recordId !== itemId)
       throw Error('The record does not belong to this task');

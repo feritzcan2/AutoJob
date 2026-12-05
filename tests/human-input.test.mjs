@@ -103,3 +103,24 @@ test('a wheel scroll moves the pointer there, then turns in uneven notches', asy
   );
   assert.ok(notches.length >= 5 && notches.every((e) => e.y < 0 && e.y >= -120));
 });
+
+test('a page that takes long for each move gets the rest of the approach in one move', async () => {
+  const page = fakePage(),
+    move = page.mouse.move;
+  // Each move waits about half a second, as on a page with a busy main thread.
+  page.mouse.move = async (x, y) => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return move(x, y);
+  };
+  const started = performance.now();
+  await humanClick(page, 300, 200);
+  const moves = page.events.filter((e) => e.type === 'move'),
+    last = moves.at(-1);
+  assert.ok(performance.now() - started < 4500, 'the click does not wait for every move');
+  assert.ok(moves.length >= 3 && moves.length <= 8, `${moves.length} moves`);
+  assert.ok(Math.hypot(last.x - 300, last.y - 200) <= 4);
+  assert.deepEqual(
+    page.events.slice(-2).map((e) => e.type),
+    ['down', 'up'],
+  );
+});

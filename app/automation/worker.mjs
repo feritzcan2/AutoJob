@@ -378,6 +378,10 @@ export function automationWorkflow({
     db.putRun({...active, handoff: {from: beforeUrl, url, at: db.now()}});
     return handoffGuidance(url);
   };
+  // The page reading an action brought along (the whole document), if any; the
+  // page is then not read a second time.
+  const actionReading = (response) =>
+    response?.jevPage?.observationMode === 'document' ? response : undefined;
   const inspect = async ({research = false, response: provided, jev = false} = {}) => {
     snapshots.invalidate();
     const response =
@@ -438,6 +442,12 @@ export function automationWorkflow({
     if (unchanged) {
       snapshots.current = {
         ...lastSnapshot,
+        // The text is the earlier snapshot's, but the target ids are new: the
+        // app looks up what a target is (a submit button) in this observation.
+        targetsText: content
+          .filter((p) => p.type === 'text')
+          .map((p) => p.text)
+          .join('\n'),
         ...(readiness ? {readiness} : {}),
         ...(pageNavigation ? {pageNavigation} : {}),
       };
@@ -2079,13 +2089,22 @@ export function automationWorkflow({
           result =
             args.operation === 'options'
               ? snapshots.capture({url, content: response.content})
-              : {...(await inspect({research})), action: response.action};
+              : {
+                  ...(await inspect({research, response: actionReading(response)})),
+                  action: response.action,
+                };
           break;
         }
-        // A click reads the page first: the submit gate judges its label and
-        // the confirmation against fresh text. Other actions use the refs of
-        // the agent's last observation; the page is read once, after them.
-        if (args.operation === 'click') await inspect({research});
+        // A click that may submit reads the page first: the submit gate judges
+        // its label and the confirmation against fresh text. Other actions use
+        // the refs of the agent's current observation (Jev checks the target is
+        // unchanged before it acts); the page is read once, after them.
+        const knownLabel = snapshots.current ? clickTargetLabel(snapshots.current, args.ref) : null;
+        if (
+          args.operation === 'click' &&
+          (!knownLabel || isSubmitLabel(knownLabel) || formSubmits?.labels.has(spaced(knownLabel)))
+        )
+          await inspect({research});
         else {
           const url = await browser.currentUrl(id);
           if (research) researchUrl(url);
@@ -2175,7 +2194,7 @@ export function automationWorkflow({
           };
         } else
           result = {
-            ...(await inspect({research})),
+            ...(await inspect({research, response: actionReading(response)})),
             ...(response.action ? {action: response.action} : {}),
           };
         if (!submitClick && !contactTask) {

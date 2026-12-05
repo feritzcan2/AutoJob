@@ -133,9 +133,13 @@ export function finishAutomationRun({
       // A reservation that sent nothing is released when the run ends; the
       // agent's own blocker stands.
       unsent =
-        item.status === 'executing' && active.actionId === item.id && submissionUnsent(active);
+        item.status === 'executing' && active.actionId === item.id && submissionUnsent(active),
+      // An earlier uncertain send that this run never tried again keeps the
+      // reason this run stopped for.
+      attempted = item.attemptRunId === active.id;
     if (
       !unsent &&
+      attempted &&
       (item.status === 'uncertain' || (item.status === 'executing' && active.actionId === item.id))
     )
       blocker = {

@@ -15,6 +15,8 @@ const pause = (min, max, signal) => delay(between(min, max), undefined, {signal}
 // The last pointer position this helper left on each page, so a second click
 // starts where the pointer actually rests instead of appearing somewhere new.
 const pointers = new WeakMap();
+// The longest a click's approach may take; a normal approach takes well under it.
+const APPROACH_BUDGET_MS = 2000;
 
 // A click the way a person makes it: a short pause to notice the target, then
 // the pointer travels along a slight curve with a little hand tremor, speeding
@@ -56,8 +58,18 @@ export async function humanClick(page, x, y, check = () => {}, {notice = [250, 7
     control = {x: (from.x + aim.x) / 2 - uy * bend, y: (from.y + aim.y) / 2 + ux * bend},
     // Fitts's law for a ~24 px target, with person-to-person variation.
     duration = (120 + 110 * Math.log2(distance / 24 + 1)) * between(0.85, 1.25),
-    steps = Math.max(8, Math.round(duration / 16));
+    steps = Math.max(8, Math.round(duration / 16)),
+    // Each move waits until the page handled it. A page whose main thread is
+    // busy takes up to a second per move, which made one click last half a
+    // minute; past this budget the pointer finishes its approach in one move.
+    approachUntil = Date.now() + APPROACH_BUDGET_MS;
+  let cut = false;
   for (let i = 1; i <= steps; i++) {
+    if (i < steps && Date.now() > approachUntil) {
+      cut = true;
+      await move(to.x, to.y);
+      break;
+    }
     // Minimum-jerk profile: slow start, fast middle, slow final approach.
     const t = i / steps,
       e = t * t * t * (10 - 15 * t + 6 * t * t),
@@ -69,7 +81,7 @@ export async function humanClick(page, x, y, check = () => {}, {notice = [250, 7
     );
     await pause(10, 22, signal);
   }
-  if (overshoot) {
+  if (overshoot && !cut) {
     await pause(40, 110, signal);
     const back = Math.round(between(2, 4));
     for (let i = 1; i <= back; i++) {
@@ -80,7 +92,7 @@ export async function humanClick(page, x, y, check = () => {}, {notice = [250, 7
   }
   // The hand is not perfectly still while hovering.
   await pause(60, 160, signal);
-  if (Math.random() < 0.5) {
+  if (!cut && Math.random() < 0.5) {
     await move(to.x + between(-1, 1), to.y + between(-1, 1));
     await pause(40, 120, signal);
   }
