@@ -319,3 +319,51 @@ test('a hidden tab renders through focus emulation without coming forward', asyn
   await release();
   assert.deepEqual(calls, [true, false]);
 });
+
+test('a hidden tab keeps drawing frames for the operation so mouse moves are not held back', async () => {
+  const commands = [],
+    listeners = new Map();
+  const slot = {
+    page: {evaluate: async () => true},
+    cdp: {
+      send: async (method, args) => commands.push([method, args?.enabled ?? args?.sessionId]),
+      on: (event, listener) => listeners.set(event, listener),
+      off: (event, listener) => {
+        if (listeners.get(event) === listener) listeners.delete(event);
+      },
+    },
+  };
+  const release = await acquireTabRendering(slot);
+  listeners.get('Page.screencastFrame')({sessionId: 7});
+  await release();
+  assert.deepEqual(commands, [
+    ['Emulation.setFocusEmulationEnabled', true],
+    ['Page.startScreencast', undefined],
+    ['Page.screencastFrameAck', 7],
+    ['Page.stopScreencast', undefined],
+    ['Emulation.setFocusEmulationEnabled', false],
+  ]);
+  assert.equal(listeners.size, 0);
+});
+
+test('a tab that cannot start a screencast still renders through focus emulation', async () => {
+  const commands = [];
+  const slot = {
+    page: {evaluate: async () => true},
+    cdp: {
+      send: async (method, args) => {
+        commands.push(method);
+        if (method === 'Page.startScreencast') throw Error('Not supported');
+      },
+      on: () => {},
+      off: () => {},
+    },
+  };
+  const release = await acquireTabRendering(slot);
+  await release();
+  assert.deepEqual(commands, [
+    'Emulation.setFocusEmulationEnabled',
+    'Page.startScreencast',
+    'Emulation.setFocusEmulationEnabled',
+  ]);
+});

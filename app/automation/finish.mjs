@@ -8,6 +8,7 @@ import {
 import {scanCheckpoint} from '../sources/automation-scan.mjs';
 import {sourceScan} from '../sources/scan-issues.mjs';
 import {validateLoginQuestion, LOGGED_IN_FIELD} from './login-question.mjs';
+import {CAPTCHA_SOLVED_FIELD} from './question-forms.mjs';
 import {sourceStop} from './stop.mjs';
 import {holdForTechnicalRetry} from './recovery.mjs';
 import {searchLearning, searchLearningSummary} from '../sources/search-learning.mjs';
@@ -26,6 +27,7 @@ export function finishAutomationRun({
   args,
   collecting,
   snapshot,
+  verification = null,
   report,
 }) {
   const status = args.status;
@@ -141,6 +143,44 @@ export function finishAutomationRun({
         reason: 'The submission result could not be confirmed.',
         userAction: 'Send it again or mark it yourself',
       };
+  }
+  // A CAPTCHA before anything was sent: the user solves it on the open tab and
+  // the answer resumes the task there. The page's own verification state
+  // counts too, because a checkbox that will not take a click is often
+  // reported as a technical error.
+  if (
+    ['blocked', 'failed'].includes(status) &&
+    ['execute', 'prepare'].includes(active.recordOperation) &&
+    active.recordId &&
+    !loginAsked &&
+    (blocker?.category === 'verification' ||
+      (verification?.state === 'required' &&
+        (!blocker || ['technical', 'site_problem'].includes(blocker.category))))
+  ) {
+    const item = db.result(id, active.recordId);
+    if (
+      ['found', 'prepared'].includes(item.status) &&
+      !(db.get(id).questions ?? []).some((q) => q.recordId === item.id && q.answer == null)
+    ) {
+      db.askQuestion(
+        id,
+        {
+          text: `${item.title ?? item.url}: a CAPTCHA stops the ${active.recordOperation === 'execute' ? 'application' : 'preparation'}. Solve it in the open tab in Chrome, then answer Yes; the agent continues from that tab.\nAgent note: ${String(args.summary ?? '').slice(0, 1500)}`,
+          recordId: item.id,
+          fields: [CAPTCHA_SOLVED_FIELD],
+          verification: true,
+        },
+        {runId: run.id},
+      );
+      blocker = {
+        category: 'verification',
+        reason:
+          blocker?.category === 'verification'
+            ? blocker.reason
+            : 'A CAPTCHA on the page needs to be solved.',
+        userAction: 'Solve the CAPTCHA on the open tab, then answer Yes',
+      };
+    }
   }
   if (
     status === 'completed' &&

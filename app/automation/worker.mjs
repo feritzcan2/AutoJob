@@ -9,7 +9,7 @@ import {
 import {jevCriteria} from '../jev/triage.mjs';
 import {reviewJevBatch} from '../jev/review.mjs';
 import {readJevBrief} from '../jev/brief.mjs';
-import {jevWaitMsFor, observeClientAbort} from '../jev/execution.mjs';
+import {browserQueueMsFor, jevWaitMsFor, observeClientAbort} from '../jev/execution.mjs';
 import {withAgentDefaults, agentDecides} from '../agents/settings.mjs';
 import {otherScanSearchesPending, scanWork, activeSearch} from '../sources/scan-work.mjs';
 import {
@@ -2262,6 +2262,7 @@ export function automationWorkflow({
           args,
           collecting,
           snapshot: snapshots.current,
+          verification: lastVerification,
           report,
         });
       default:
@@ -2397,6 +2398,7 @@ export async function launchAutomationWorker({
     });
     // A tool call the client dropped before the answer teaches the real limit.
     flow.clientAborted = (elapsedMs) => observeClientAbort(provider, elapsedMs);
+    flow.browserTurn = (started) => ({queueUntil: started + browserQueueMsFor(provider)});
     token = mcp.grant(automation.id, run.id, workerId, flow);
     if (signal.aborted) throw Error('Run cancelled');
     const decideByAgent = agentDecides(automation.agentSettings);

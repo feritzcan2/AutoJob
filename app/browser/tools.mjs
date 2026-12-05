@@ -7,6 +7,8 @@ import {jevTools} from '../jev/tools.mjs';
 import {pressBrowserTarget} from './target.mjs';
 import {APPLY_LANE, CONTACTS_LANE} from './site-access.mjs';
 import {setTimeout as pause} from 'node:timers/promises';
+import {BrowserBusyError, currentBrowserTurn} from './tool-turn.mjs';
+import {logStep} from './tab-log.mjs';
 
 // One browser step holds the workspace queue, so every worker of the workspace
 // waits behind it. A step past this bound is cancelled; one that ignores the
@@ -17,6 +19,8 @@ const STEP_MS = 5 * 60000,
 // come one per agent turn, so scans still get the browser between them, while
 // each form field no longer waits behind scan page loads.
 const PRIORITY_LANES = new Set([APPLY_LANE, CONTACTS_LANE]);
+// How long a call that returned unrun keeps its place for the agent's repeat.
+const BOUNCE_MEMORY_MS = 10 * 60000;
 
 // Every workspace uses one Jev-managed Chrome connection shared by its workers.
 export class BrowserTools {
@@ -29,6 +33,9 @@ export class BrowserTools {
     // Per workspace: a promise that settles when its queue is empty.
     this.operations = new Map();
     this.queues = new Map();
+    // Per workspace and worker: when the call that last returned unrun first
+    // asked for the browser. The repeated call queues from that time.
+    this.bounced = new Map();
     this.connectionKeys = new Map();
     this.connections = new BrowserConnections({
       connect: async (id) => {
@@ -130,16 +137,21 @@ export class BrowserTools {
     return jevTools;
   }
   async call(candidateId, name, args, sessionId, options) {
-    const pacedUrl = await this.paceBeforeQueue(candidateId, name, args, options);
-    return this.enqueue(candidateId, (signal) =>
-      this.performCall(
-        candidateId,
-        name,
-        args,
-        sessionId,
-        pacedUrl ? {...options, pacedUrl} : options,
-        signal,
-      ),
+    const pacedUrl = await this.paceBeforeQueue(candidateId, name, args, options),
+      step = {tool: name};
+    return this.enqueue(
+      candidateId,
+      (signal) =>
+        this.performCall(
+          candidateId,
+          name,
+          args,
+          sessionId,
+          pacedUrl ? {...options, pacedUrl} : options,
+          signal,
+          step,
+        ),
+      {info: step},
     );
   }
   // A page open waits for its site's pace before it queues, so the other
@@ -167,7 +179,7 @@ export class BrowserTools {
     if (gap > 0) await pause(gap, undefined, this.signal ? {signal: this.signal} : undefined);
     return url;
   }
-  async enqueue(candidateId, run, {checkActive = true} = {}) {
+  async enqueue(candidateId, run, {checkActive = true, info = {}} = {}) {
     let queue = this.queues.get(candidateId);
     if (!queue) {
       queue = {waiting: [], running: false};
@@ -175,23 +187,72 @@ export class BrowserTools {
       this.queues.set(candidateId, queue);
       this.operations.set(candidateId, queue.idle);
     }
-    const urgent = PRIORITY_LANES.has(this.siteLane);
+    const turn = currentBrowserTurn(),
+      key = `${candidateId}/${this.workerId ?? 'main'}`,
+      queuedAt = Date.now(),
+      held = this.bounced.get(key);
     const result = new Promise((resolve, reject) => {
+      let timer;
       const step = {
-        urgent,
+        // The next step of a tool call that already acted, then the priority
+        // lanes, then the rest; a repeated unrun call queues from its first try.
+        rank: turn?.executed ? 0 : PRIORITY_LANES.has(this.siteLane) ? 1 : 2,
+        since: held !== undefined && queuedAt - held < BOUNCE_MEMORY_MS ? held : queuedAt,
         resolve,
         reject,
-        start: () => {
+        start: async () => {
+          clearTimeout(timer);
+          this.bounced.delete(key);
+          if (turn) turn.executed = true;
           if (checkActive && this.isActive && !this.isActive())
             throw Error('The worker session has closed.');
-          return this.bounded(candidateId, run);
+          const started = Date.now(),
+            entry = {
+              workspace: candidateId,
+              worker: this.workerId ?? 'main',
+              tool: info.tool ?? null,
+              waitMs: started - queuedAt,
+              behind: queue.waiting.length,
+            };
+          try {
+            const value = await this.bounded(candidateId, run);
+            logStep('step', {...entry, ms: Date.now() - started, phases: info.phases});
+            return value;
+          } catch (error) {
+            logStep('step', {
+              ...entry,
+              ms: Date.now() - started,
+              phases: info.phases,
+              error: error?.code ?? 'error',
+            });
+            throw error;
+          }
         },
       };
-      // An urgent step goes behind the urgent steps already waiting, ahead of
-      // the first ordinary one; each lane keeps its own order.
-      const at = urgent ? queue.waiting.findIndex((s) => !s.urgent) : -1;
+      const at = queue.waiting.findIndex(
+        (s) => s.rank > step.rank || (s.rank === step.rank && s.since > step.since),
+      );
       if (at < 0) queue.waiting.push(step);
       else queue.waiting.splice(at, 0, step);
+      // A first step still waiting when the agent's client would give up on the
+      // call leaves the queue unrun. A step with nothing ahead of it starts first.
+      if (turn?.queueUntil && !turn.executed)
+        timer = setTimeout(
+          () => {
+            const index = queue.waiting.indexOf(step);
+            if (index < 0) return;
+            queue.waiting.splice(index, 1);
+            this.bounced.set(key, step.since);
+            logStep('not_run', {
+              workspace: candidateId,
+              worker: this.workerId ?? 'main',
+              tool: info.tool ?? null,
+              waitMs: Date.now() - queuedAt,
+            });
+            reject(new BrowserBusyError(Date.now() - queuedAt));
+          },
+          Math.max(0, turn.queueUntil - queuedAt),
+        );
     });
     void this.drain(candidateId, queue);
     return result;
@@ -265,6 +326,7 @@ export class BrowserTools {
       pacedUrl,
     } = {},
     stepSignal,
+    step = {},
   ) {
     if (!this.prepare(candidateId).ready)
       return {content: [{type: 'text', text: JSON.stringify(browserWaitResult())}]};
@@ -308,6 +370,7 @@ export class BrowserTools {
     if (!jevTools.some((t) => t.name === name)) throw Error('Unknown browser tool');
     let result;
     try {
+      step.phases = undefined;
       result = await client.callTool({name, arguments: args}, sessionId, {
         ...this.options(candidateId).lifecycle,
         signal: AbortSignal.any([this.signal, stepSignal].filter(Boolean)),
@@ -320,7 +383,9 @@ export class BrowserTools {
         ...(automationResumeRecord ? {automationResumeRecord: true} : {}),
         ...(pacedUrl ? {pacedUrl} : {}),
       });
+      step.phases = client.phases;
     } catch (error) {
+      step.phases = client.phases;
       if (
         (!client.browser && client.connection === 'existing') ||
         error.code === 'BROWSER_DISCONNECTED'

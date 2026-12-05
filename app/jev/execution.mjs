@@ -1,3 +1,5 @@
+import {outsideBrowserTurn} from '../browser/tool-turn.mjs';
+
 // Keep one browser helper alive across short MCP requests. Polling never
 // starts a second helper and finishing the request never cancels the first.
 //
@@ -27,6 +29,12 @@ export function jevWaitMsFor(provider) {
     : Math.max(MIN_WAIT_MS, Math.min(configured, limit - WAIT_MARGIN_MS));
 }
 export const resetClientLimits = () => clientLimits.clear();
+// A tool call's first browser step may wait in the workspace queue for its
+// window less the time a slow action takes (a click that loads a page), so the
+// answer still reaches the agent within the window.
+const ACTION_RESERVE_MS = 60000;
+export const browserQueueMsFor = (provider) =>
+  Math.max(MIN_WAIT_MS, jevWaitMsFor(provider) - ACTION_RESERVE_MS);
 export class JevExecution {
   // waitMs may be a function so a session learns a shorter client limit mid-run.
   constructor({waitMs = 15000} = {}) {
@@ -78,34 +86,37 @@ export class JevExecution {
       delivered: false,
     };
     this.current = task;
-    task.promise = Promise.resolve()
-      .then(async () => {
-        let next = input;
-        for (;;) {
-          const value = await execute((value) => {
-            task.taskId = value.id;
-            task.operation = value.input.operation;
-          }, next);
-          if (value.status !== 'continue') return value;
-          if (!value.taskId || value.taskId !== task.taskId)
-            throw Error('The Jev continuation task changed.');
-          next = {taskId: value.taskId};
-          // Yield to cancellation and other workers between transport slices. No
-          // main-model turn is needed to advance the same helper.
-          await new Promise(setImmediate);
-        }
-      })
-      .then(
-        (value) => {
-          task.value = value;
-        },
-        (error) => {
-          task.error = error;
-        },
-      )
-      .finally(() => {
-        task.settled = true;
-      });
+    // The helper outlives this tool call and takes no part in its browser turn.
+    task.promise = outsideBrowserTurn(() =>
+      Promise.resolve()
+        .then(async () => {
+          let next = input;
+          for (;;) {
+            const value = await execute((value) => {
+              task.taskId = value.id;
+              task.operation = value.input.operation;
+            }, next);
+            if (value.status !== 'continue') return value;
+            if (!value.taskId || value.taskId !== task.taskId)
+              throw Error('The Jev continuation task changed.');
+            next = {taskId: value.taskId};
+            // Yield to cancellation and other workers between transport slices. No
+            // main-model turn is needed to advance the same helper.
+            await new Promise(setImmediate);
+          }
+        })
+        .then(
+          (value) => {
+            task.value = value;
+          },
+          (error) => {
+            task.error = error;
+          },
+        )
+        .finally(() => {
+          task.settled = true;
+        }),
+    );
     return this.wait();
   }
   // A request still running, or finished with a result nobody received yet.

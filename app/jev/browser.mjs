@@ -783,7 +783,19 @@ export class JevBrowser {
       throw error;
     }
   }
+  // Adds the time a part of the current tool call took, for the browser step log.
+  async timed(part, run) {
+    const started = Date.now();
+    try {
+      return await run();
+    } finally {
+      if (this.phases) this.phases[part] = (this.phases[part] ?? 0) + Date.now() - started;
+    }
+  }
   async observe(slot) {
+    return this.timed('observe', () => this.observeTimed(slot));
+  }
+  async observeTimed(slot) {
     return retryJevRead(slot.page, async () => {
       const release = await acquireTabRendering(slot, {
         signal: this.readSignal ?? this.abort.signal,
@@ -821,13 +833,15 @@ export class JevBrowser {
     // HTTP 429 can accompany a real interactive verification page. The loaded
     // document decides below: a challenge is handed to the user, an ordinary
     // rate limit starts the shared wait.
-    await waitForDocument(slot, {signal: this.readSignal ?? this.abort.signal});
+    await this.timed('document', () =>
+      waitForDocument(slot, {signal: this.readSignal ?? this.abort.signal}),
+    );
     const previousFields = slot.fillFields;
     await clearFillFields(slot);
     slot.pending = null;
     const previousUploads = slot.uploads;
     slot.uploads = new Map();
-    let observed = await slot.page.evaluate(this.reader);
+    let observed = await this.timed('read', () => slot.page.evaluate(this.reader));
     if (!observed) throw Error('The page is loading; observe again.');
     if (this.siteAccess && /^https?:/.test(observed.url)) {
       // The app never clicks a verification checkbox on a full-page barrier;
@@ -1021,7 +1035,7 @@ export class JevBrowser {
             message:
               'The site verification was not resolved. Do not resubmit the application; handle the current verification step or the uncertain result.',
           };
-    if (!(await this.fresh(slot, observed, action)))
+    if (!(await this.timed('fresh', () => this.fresh(slot, observed, action))))
       return {
         ...(await this.observe(slot)),
         status: 'stale',
@@ -1120,19 +1134,21 @@ export class JevBrowser {
           // The pointer travels to the target first; right before the press
           // the target must still sit under the same point.
           began = false;
-          await humanClick(
-            slot.page,
-            target.x,
-            target.y,
-            async () => {
-              const now = await slot.page.evaluate(
-                (node) => window.__jevFast?.clickPoint(window.__jevFast.nodes.get(node)),
-                action.node,
-              );
-              if (!now || Math.hypot(now.x - target.x, now.y - target.y) > 4)
-                throw Object.assign(Error('The target moved.'), {code: 'TARGET_MOVED'});
-            },
-            {notice: ROUTINE_NOTICE, signal: this.readSignal ?? this.abort.signal},
+          await this.timed('pointer', () =>
+            humanClick(
+              slot.page,
+              target.x,
+              target.y,
+              async () => {
+                const now = await slot.page.evaluate(
+                  (node) => window.__jevFast?.clickPoint(window.__jevFast.nodes.get(node)),
+                  action.node,
+                );
+                if (!now || Math.hypot(now.x - target.x, now.y - target.y) > 4)
+                  throw Object.assign(Error('The target moved.'), {code: 'TARGET_MOVED'});
+              },
+              {notice: ROUTINE_NOTICE, signal: this.readSignal ?? this.abort.signal},
+            ),
           ).catch((error) => {
             // The press itself was sent unless the check stopped it.
             if (error.code !== 'TARGET_MOVED') began = true;
@@ -1143,7 +1159,9 @@ export class JevBrowser {
             await new Promise((resolve) => setTimeout(resolve, 80 + Math.random() * 140));
             await slot.page.keyboard.press('ControlOrMeta+a');
             if (text)
-              await humanType(slot.page, text, {signal: this.readSignal ?? this.abort.signal});
+              await this.timed('typing', () =>
+                humanType(slot.page, text, {signal: this.readSignal ?? this.abort.signal}),
+              );
             else await slot.page.keyboard.press('Backspace');
           }
         }
@@ -1188,7 +1206,7 @@ export class JevBrowser {
           verified: actual === expected || actual === String(expected),
         };
       }
-      const result = await this.observeAfterAction(slot),
+      const result = await this.timed('observeAfter', () => this.observeAfterAction(slot)),
         progress = rememberProgress(slot, repeatKey, before, progressKey(slot.observed));
       if (controlState && !controlState.verified) {
         const state = progressKey(slot.observed);
@@ -1310,6 +1328,7 @@ export class JevBrowser {
   }
   async runTool({name, arguments: args}, owner, state, signal) {
     let releaseRendering;
+    this.phases = {};
     try {
       this.readSignal = signal;
       this.readSignal.throwIfAborted();
@@ -1574,7 +1593,9 @@ export class JevBrowser {
           this.automationSources.set(slot.id, state.automationSourceUrl);
           await this.persistTabs();
         }
-        releaseRendering = await acquireTabRendering(slot, {signal: this.readSignal});
+        releaseRendering = await this.timed('rendering', () =>
+          acquireTabRendering(slot, {signal: this.readSignal}),
+        );
         if (slot.verification) {
           updateVerification(slot, await verificationEvidence(slot.page, slot));
           if (

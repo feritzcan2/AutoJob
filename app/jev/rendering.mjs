@@ -95,6 +95,29 @@ export async function acquireTabRendering(
         signal,
         timeoutMs: busyMs,
       });
+      // Chrome delivers mouse moves with the next frame, and a hidden tab draws
+      // none: through the extension each move then waits about a second, so a
+      // person-like click took half a minute. A screencast keeps the tab
+      // drawing; its rare tiny frames are acknowledged and dropped.
+      if (typeof slot.cdp.on === 'function') {
+        state.onFrame = (frame) =>
+          slot.cdp.send('Page.screencastFrameAck', {sessionId: frame.sessionId}).catch(() => {});
+        slot.cdp.on('Page.screencastFrame', state.onFrame);
+        state.screencast = await bounded(
+          () =>
+            slot.cdp.send('Page.startScreencast', {
+              format: 'jpeg',
+              quality: 1,
+              maxWidth: 32,
+              maxHeight: 32,
+              everyNthFrame: 60,
+            }),
+          {signal, timeoutMs},
+        ).then(
+          () => true,
+          () => false,
+        );
+      }
     })();
   }
   state.users++;
@@ -106,6 +129,11 @@ export async function acquireTabRendering(
     state.stopping = (async () => {
       await state.ready.catch(() => {});
       // Cleanup has its own bound: cancellation still restores the same tab.
+      if (state.screencast)
+        await bounded(() => slot.cdp.send('Page.stopScreencast'), {timeoutMs: busyMs}).catch(
+          () => {},
+        );
+      if (state.onFrame) slot.cdp.off('Page.screencastFrame', state.onFrame);
       if (state.enabled)
         await bounded(() => slot.cdp.send('Emulation.setFocusEmulationEnabled', {enabled: false}), {
           timeoutMs: busyMs,
@@ -115,8 +143,8 @@ export async function acquireTabRendering(
     await state.stopping;
   };
   try {
-    // Preparation runs up to four bounded steps (visibility, front, wake and
-    // focus emulation); one step's bound here would cut a frozen tab's wake.
+    // Preparation runs up to five bounded steps (visibility, front, wake, focus
+    // emulation and screencast); one step's bound here would cut a frozen tab's wake.
     await bounded(() => state.ready, {signal, timeoutMs: 2 * (timeoutMs + busyMs)});
     signal?.throwIfAborted();
     return release;

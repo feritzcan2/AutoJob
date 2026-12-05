@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {BrowserTools} from '../app/browser/tools.mjs';
+import {outsideBrowserTurn, withBrowserTurn} from '../app/browser/tool-turn.mjs';
 
 const bounded = () => {
   const browser = new BrowserTools('/unused');
@@ -95,4 +96,83 @@ test('a page open waits for its site pace before it queues, not while it holds t
       ?.pacedUrl,
     undefined,
   );
+});
+
+// One worker holds the queue until release(); the others line up behind it.
+const holding = () => {
+  const browser = new BrowserTools('/unused');
+  let release;
+  const held = browser
+    .forWorker('holder')
+    .enqueue('workspace', () => new Promise((resolve) => (release = resolve)));
+  return {browser, held, release: () => release('held step ran')};
+};
+
+test('a tool call whose first step waits past its turn returns unrun', async () => {
+  const {browser, held, release} = holding(),
+    ran = [];
+  const late = withBrowserTurn({queueUntil: Date.now() + 20}, () =>
+    browser.forWorker('late').enqueue('workspace', () => ran.push('late')),
+  );
+  await assert.rejects(late, {code: 'BROWSER_BUSY', message: /did nothing on the page/});
+  release();
+  assert.equal(await held, 'held step ran');
+  assert.deepEqual(ran, []);
+});
+
+test('a first step with nothing ahead of it runs after its turn passed', async () => {
+  const browser = new BrowserTools('/unused');
+  assert.equal(
+    await withBrowserTurn({queueUntil: Date.now() - 1000}, () =>
+      browser.enqueue('workspace', () => 'ran'),
+    ),
+    'ran',
+  );
+});
+
+test('a repeated unrun call keeps its place ahead of later calls', async () => {
+  const {browser, held, release} = holding(),
+    late = browser.forWorker('late'),
+    other = browser.forWorker('other'),
+    order = [];
+  await assert.rejects(
+    withBrowserTurn({queueUntil: Date.now() + 10}, () =>
+      late.enqueue('workspace', () => order.push('late')),
+    ),
+    {code: 'BROWSER_BUSY'},
+  );
+  const steps = [
+    other.enqueue('workspace', () => order.push('other')),
+    withBrowserTurn({queueUntil: Date.now() + 1000}, () =>
+      late.enqueue('workspace', () => order.push('late')),
+    ),
+  ];
+  release();
+  await Promise.all([held, ...steps]);
+  assert.deepEqual(order, ['late', 'other']);
+});
+
+test('the next step of a tool call that acted goes first and is not cut', async () => {
+  const {browser, held, release} = holding(),
+    order = [];
+  const waiting = browser.forWorker('other').enqueue('workspace', () => order.push('other'));
+  const turn = {queueUntil: Date.now() + 10, executed: true};
+  const read = withBrowserTurn(turn, () =>
+    browser.forWorker('actor').enqueue('workspace', () => order.push('read after action')),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  release();
+  await Promise.all([held, waiting, read]);
+  assert.deepEqual(order, ['read after action', 'other']);
+});
+
+test('work that outlives the tool call has no turn', async () => {
+  const {browser, held, release} = holding();
+  const background = withBrowserTurn({queueUntil: Date.now() + 10}, () =>
+    outsideBrowserTurn(() => browser.forWorker('task').enqueue('workspace', () => 'task step')),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  release();
+  await held;
+  assert.equal(await background, 'task step');
 });

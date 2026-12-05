@@ -117,7 +117,10 @@ export function recordToolGuard({db, run, report, changed}) {
     try {
       value = await execute();
     } catch (error) {
-      if (['JEV_REVIEW_REQUIRED', 'JEV_WORK_REMAINS'].includes(error?.code)) throw error;
+      // A call that returned unrun because other workers held the browser is
+      // no failure of this operation.
+      if (['JEV_REVIEW_REQUIRED', 'JEV_WORK_REMAINS', 'BROWSER_BUSY'].includes(error?.code))
+        throw error;
       // DOMException.message is read-only. Keep its cause/code without masking
       // the actual timeout or transport failure with an assignment TypeError.
       const wrapped = new Error(

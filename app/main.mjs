@@ -13,7 +13,7 @@ import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {Maintenance} from './system/maintenance.mjs';
 import {startDevControl} from './system/dev-control.mjs';
-import {configureTabLog} from './browser/tab-log.mjs';
+import {configureStepLog, configureTabLog} from './browser/tab-log.mjs';
 import {registerExtensionBench} from './sources/extension-bench.mjs';
 import {AgentTrace} from './system/agent-trace.mjs';
 import {registerDevTools} from './system/dev-tools.mjs';
@@ -123,6 +123,7 @@ async function boot() {
     registry = new TemplateRegistry(extensions.map((extension) => extension.definition));
   const core = new WorkspaceDatabase(path.join(data, 'jobloop.sqlite'), {registry});
   configureTabLog(path.join(data, 'logs', 'tabs.jsonl'));
+  configureStepLog(path.join(data, 'logs', 'browser-steps.jsonl'));
   const encryptSecret = (value) => {
     if (
       !safeStorage.isEncryptionAvailable() ||

@@ -9,6 +9,7 @@ import {startToolServer} from '../app/agents/tool-server.mjs';
 import {automationAttention} from '../app/automation/attention.mjs';
 import {recordOperationStatus} from '../src/record-operation-status.js';
 import {InstructionLog} from '../app/system/instruction-log.mjs';
+import {BrowserBusyError} from '../app/browser/tool-turn.mjs';
 
 const source = 'https://example.test/jobs',
   url = source + '/developer';
@@ -57,6 +58,7 @@ async function fixture(t) {
       signal: entry.signal,
       browser: {
         call: async () => {
+          if (entry.busy) throw new BrowserBusyError(45000);
           if (entry.page)
             return {content: [{type: 'text', text: `Page URL: ${url}\n${entry.page}`}]};
           throw Error('Browser unavailable');
@@ -661,4 +663,21 @@ test('integer text scores normalize before MCP validation without changing their
     assert.match(errorText(response), /expected integer or null/);
     assert.equal(f.db.result(f.id, f.item.id).assessment.score, 100);
   }
+});
+
+test('a browser call returned unrun while other workers held the browser is not a failure', async (t) => {
+  const f = await fixture(t),
+    entry = await f.start();
+  entry.busy = true;
+  for (let i = 0; i < 4; i++) {
+    const response = await f.call(entry, 'browser_read');
+    assert.equal(response.result.isError, true);
+    assert.match(
+      errorText(response),
+      /Not run: the other agents of this workspace held the browser/,
+    );
+    assert.doesNotMatch(errorText(response), /failed \d\/3 times/);
+  }
+  assert.deepEqual(f.failures(entry), []);
+  assert.equal(f.db.run(entry.run.id).status, 'running');
 });

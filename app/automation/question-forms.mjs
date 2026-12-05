@@ -17,6 +17,15 @@ export const questionFieldsSchema = {
     },
   },
 };
+// Asked when a CAPTCHA stops a record task before anything was sent; the
+// answer resumes the task on the same tab.
+export const CAPTCHA_SOLVED_FIELD = {
+  id: 'captchaSolved',
+  type: 'boolean',
+  label: 'Have you solved the CAPTCHA on the open tab?',
+  required: true,
+  help: 'Send Yes after solving it. The agent then continues on the same tab.',
+};
 // Asked by earlier versions when a send ended without portal proof. Open
 // questions of that kind can still be answered; the option resolves the record.
 export const OUTCOME_FIELD = {

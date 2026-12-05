@@ -19,6 +19,9 @@ async function files(directory, prefix = '') {
   return out.sort();
 }
 
+// 1980-01-01; an all-zero date is not a valid DOS date.
+const DOS_DATE = (1 << 5) | 1;
+
 function zip(entries) {
   const locals = [],
     centrals = [];
@@ -32,6 +35,7 @@ function zip(entries) {
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6);
     local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(DOS_DATE, 12);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(packed.length, 18);
     local.writeUInt32LE(data.length, 22);
@@ -42,6 +46,7 @@ function zip(entries) {
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x0800, 8);
     central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(DOS_DATE, 14);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(packed.length, 20);
     central.writeUInt32LE(data.length, 24);

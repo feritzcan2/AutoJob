@@ -6,7 +6,7 @@ import {AutomationStore} from '../app/automation/store.mjs';
 import {WebTasks} from '../app/automation/web-template.mjs';
 import {automationWorkflow} from '../app/automation/worker.mjs';
 import {LOGGED_IN_FIELD} from '../app/automation/login-question.mjs';
-import {OUTCOME_FIELD} from '../app/automation/question-forms.mjs';
+import {OUTCOME_FIELD, CAPTCHA_SOLVED_FIELD} from '../app/automation/question-forms.mjs';
 import {directRecordInstructions} from '../app/records/operation-definitions.mjs';
 import {automationTaskContext} from '../app/automation/task-context.mjs';
 import {automationBrowser} from '../app/browser/automation-browser.mjs';
@@ -2080,6 +2080,60 @@ test('a CAPTCHA after the submit click is reported as a technical error', async 
     },
   });
   await assertTechnicalStop(f, item, run);
+});
+
+test('a CAPTCHA before the submit asks the user to solve it and the answer resumes the application', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  const page = {
+    url: item.url,
+    text: 'Job Application\nI’m not a robot',
+    verification: {state: 'required', evidence: 'reCAPTCHA checkbox is visible.'},
+    fillFields: [{fieldId: 'f1'}],
+    clickTargets: [{targetId: 'e1', label: 'Submit application'}],
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    browser: {
+      currentUrl: async () => item.url,
+      call: async () => ({
+        jevPage: page,
+        content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+      }),
+    },
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  // The agent calls a checkbox that refuses clicks a technical error; the
+  // page's verification state decides.
+  await flow.call(f.id, run.id, 'finish_automation_run', {
+    status: 'blocked',
+    summary: 'The "I’m not a robot" checkbox would not register a click; nothing was submitted.',
+    blocker: {
+      category: 'technical',
+      reason: 'The CAPTCHA checkbox would not register a click.',
+      userAction: 'Retry this apply task',
+    },
+  });
+  await f.runtime.finish(f.id, 'blocked', 'Stopped', run.workerId);
+  await settle();
+  const question = f.db.get(f.id).questions.find((q) => q.recordId === item.id && q.answer == null);
+  assert.equal(question.verification, true);
+  assert.equal(question.fields[0].id, CAPTCHA_SOLVED_FIELD.id);
+  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
+  assert.equal(recordOperationStatus(row).label, 'CAPTCHA to solve');
+  assert.equal(f.db.run(run.id).blocker.category, 'verification');
+  await f.runtime.answer(f.id, question.id, {[CAPTCHA_SOLVED_FIELD.id]: true});
+  await settle();
+  const next = f.launches.at(-1);
+  assert.notEqual(next.id, run.id);
+  assert.equal(next.recordOperation, 'execute');
+  assert.equal(next.recordId, item.id);
 });
 
 test('a code sent by email after the submit click is reported as a technical error', async (t) => {

@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {randomBytes, timingSafeEqual} from 'node:crypto';
 import {validate} from './tool-schema.mjs';
 import {currentToolName} from './legacy-tool-names.mjs';
+import {withBrowserTurn} from '../browser/tool-turn.mjs';
 
 // A tool result may carry binary parts (an image the agent should see) under
 // `attachments`; they travel as their own MCP content parts, never as JSON text.
@@ -151,9 +152,10 @@ export async function startToolServer({
         validate(definition.inputSchema, input);
         return protocol.call(grant.workspaceId, grant.sessionId, name, input);
       };
-      const value = await (protocol.guardToolCall
-          ? protocol.guardToolCall(name, args, execute)
-          : execute()),
+      // The call's browser steps share one turn bounded by the client's patience.
+      const value = await withBrowserTurn(grant.workflow?.browserTurn?.(started), () =>
+          protocol.guardToolCall ? protocol.guardToolCall(name, args, execute) : execute(),
+        ),
         response = toolResponse(value);
       result(response);
       observe(grant, {name, args, result: response, ms: Date.now() - started});
