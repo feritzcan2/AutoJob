@@ -36,6 +36,15 @@ const approvedCoverLetter = (a, recordId) =>
 const COVER_LETTER_LABEL =
   /cover(?:ing)?\s*letter|motivation(?:al)?\s*letter|letter\s+of\s+motivation|anschreiben|motivationsschreiben|bewerbungsschreiben|lettre\s+de\s+motivation|carta\s+de\s+presentaci[oó]n|lettera\s+di\s+presentazione|sollicitatiebrief|motivatiebrief|list\s+motywacyjny|ön\s*yazı|personligt\s+brev|følgebrev/i;
 
+// A cover letter is given only where the form demands one: a field marked
+// required, or one the page flags after a failed submit. Optional and unknown
+// fields stay empty; the submit shows whether the form needs it after all.
+// Once a letter was requested for the record, its form needs one.
+const demanded = (f) => ({
+  ...(f.required === true ? {required: true} : {}),
+  ...(f.invalid ? {invalid: true} : {}),
+});
+
 // The cover letter controls of a browser_inspect_form result. A file field
 // and its upload entry are the same control; the field carries `filled`.
 export function coverLetterFields(form) {
@@ -43,7 +52,12 @@ export function coverLetterFields(form) {
     uploads = (form?.uploads ?? []).filter((u) => COVER_LETTER_LABEL.test(u.label ?? '')),
     fields = (form?.fields ?? [])
       .filter((f) => COVER_LETTER_LABEL.test(label(f)))
-      .map((f) => ({label: f.question || f.label, type: f.type, filled: f.filled === true}));
+      .map((f) => ({
+        label: f.question || f.label,
+        type: f.type,
+        filled: f.filled === true,
+        ...demanded(f),
+      }));
   const files = fields.filter((f) => f.type === 'file');
   if (!files.length)
     return [
@@ -85,6 +99,7 @@ export function otherDocumentUpload(form) {
         label: field.question || field.label,
         type: 'file',
         filled: field.filled === true,
+        ...demanded(field),
         other: true,
         ...(upload ? {uploadId: upload.uploadId} : {}),
       },
@@ -127,7 +142,10 @@ export function coverLetterUploaded(a, recordId, fields, uploadId, relative) {
 // text of the user's letter for every application, when it could be read.
 export function coverLetterStep(a, recordId, fields, {wait = false, fixedText = null} = {}) {
   // An upload for other documents takes only the letter chosen for every application.
-  const empty = (fields ?? []).filter((f) => !f.filled && (!f.other || a.coverLetterFile));
+  const requested = Boolean(approvedCoverLetter(a, recordId) || openCoverLetter(a, recordId)),
+    empty = (fields ?? []).filter(
+      (f) => !f.filled && (f.required || f.invalid || requested) && (!f.other || a.coverLetterFile),
+    );
   if (!empty.length) return null;
   const names = empty.map((f) => `"${f.label}"`).join(', '),
     approved = approvedCoverLetter(a, recordId);
@@ -141,7 +159,7 @@ export function coverLetterStep(a, recordId, fields, {wait = false, fixedText = 
     return `The cover letter for ${names} is being written. Call wait_for_cover_letter; it returns the letter when it is saved.`;
   if (openCoverLetter(a, recordId))
     return `The cover letter for ${names} is waiting for the user's approval. Finish blocked with blocker category needs_answer; the approval resumes this application.`;
-  return `This form has a cover letter field ${names}. Every cover letter field gets a letter written for this employer, also an optional one: never skip it, never write one yourself and never put the CV there. Fill the other fields, call request_cover_letter and do what its result says next. The app refuses the submit while the field is empty.`;
+  return `This form requires a cover letter in ${names}. It gets a letter written for this employer: never write one yourself and never put the CV there. Fill the other fields, call request_cover_letter and do what its result says next. The app refuses the submit while the field is empty.`;
 }
 
 // Workspace setting: one cover letter the user added goes to every application

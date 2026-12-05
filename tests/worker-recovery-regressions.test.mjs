@@ -6,6 +6,7 @@ import {WebTasks} from '../app/automation/web-template.mjs';
 import {automationWorkflow} from '../app/automation/worker.mjs';
 import {scanIssue} from '../app/sources/scan-issues.mjs';
 import {enqueueRecordOperation} from '../app/records/operations.mjs';
+import {WorkspaceTasks} from '../app/workspaces/tasks.mjs';
 
 const source = 'https://example.test/homes';
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -69,13 +70,17 @@ test('workspace stop holds queued submissions before waiting for slow workers', 
     {runtime, id} = f;
   for (const item of f.items) await runtime.runRecord(id, item.id, 'execute', {direct: true});
   await settle();
-  // Submissions share one lock: the free second worker waits for the first.
-  assert.equal(f.launches.length, 1);
-  assert.equal(f.launches[0].recordId, f.items[0].id);
-  assert.equal(
-    runtime.queue.list(id, {states: ['pending']}).filter((task) => task.lockKey === 'submit')
-      .length,
-    2,
+  // Both workers submit side by side; the third submission waits for a worker.
+  assert.deepEqual(
+    f.launches.map((run) => run.recordId),
+    [f.items[0].id, f.items[1].id],
+  );
+  assert.deepEqual(
+    runtime.queue
+      .list(id, {states: ['pending']})
+      .filter((task) => task.recordOperation === 'execute')
+      .map((task) => task.lockKey),
+    ['record:' + f.items[2].id],
   );
   let release;
   f.closing.set(
@@ -92,17 +97,21 @@ test('workspace stop holds queued submissions before waiting for slow workers', 
     await settle();
     assert.equal(
       f.launches.length,
-      1,
+      2,
       'A free worker cannot start a queued submission during stop',
     );
-    for (const item of f.items.slice(1)) {
-      const task = runtime.queue.list(id).find((t) => t.recordId === item.id);
-      assert.equal(task.state, 'pending');
-      assert.equal(task.heldByStop, true);
-    }
+    const queued = runtime.queue.list(id).find((t) => t.recordId === f.items[2].id);
+    assert.equal(queued.state, 'pending');
+    assert.equal(queued.heldByStop, true);
   } finally {
     release();
     await stopping;
+  }
+  // The interrupted submissions go back to the queue with the waiting one.
+  for (const item of f.items) {
+    const task = runtime.queue.list(id).find((t) => t.recordId === item.id);
+    assert.equal(task.state, 'pending');
+    assert.equal(task.heldByStop, true);
   }
   assert.equal(runtime.slots(id).length, 0);
   assert.equal(f.db.get(id).status, 'paused');
@@ -110,7 +119,7 @@ test('workspace stop holds queued submissions before waiting for slow workers', 
   f.closing.clear();
   await runtime.runRecord(id, f.items[2].id, 'execute', {direct: true});
   await settle();
-  assert.equal(f.launches.length, 2);
+  assert.equal(f.launches.length, 3);
   assert.equal(f.launches.at(-1).recordId, f.items[2].id);
 });
 
@@ -247,4 +256,22 @@ test('form answers resume on any free worker because Jev tabs are shared by the 
   const resumed = f.launches.at(-1);
   assert.equal(resumed.recordId, f.items[1].id);
   assert.equal(resumed.workerId, 'main');
+});
+
+test('a submission saved with the shared submit lock locks only its record again', async (t) => {
+  const f = fixture(t),
+    {store, id} = f,
+    tasks = store.workspaces.tasks;
+  const saved = f.items.map((item) =>
+    tasks.enqueue(id, {recordOperation: 'execute', recordId: item.id, lockKey: 'submit'}),
+  );
+  const reopened = new WorkspaceTasks(store.workspaces);
+  for (const [i, task] of saved.entries())
+    assert.equal(reopened.get(id, task.id).lockKey, 'record:' + f.items[i].id);
+  reopened.claim(id, saved[0].id, 'main');
+  reopened.claim(id, saved[1].id, f.second.id);
+  assert.deepEqual(
+    reopened.list(id, {states: ['running']}).map((task) => task.recordId),
+    [f.items[0].id, f.items[1].id],
+  );
 });

@@ -274,9 +274,9 @@ export function enqueueRecordOperation(
       subject: item.id,
       sourceUrl,
       sources: [item.url],
-      // Submissions run one at a time: one form is filled at a time, and one
-      // employer never gets two parallel attempts.
-      lockKey: kind === 'execute' ? 'submit' : 'record:' + item.id,
+      // Submissions of different records run side by side, one per free
+      // worker; browser steps still take turns in the workspace's tool queue.
+      lockKey: 'record:' + item.id,
       request,
       recordVersion: item.digest ?? String(item.updatedAt),
     });
@@ -656,17 +656,6 @@ export function recordOperationState(
             ...(task.retryAt > db.now() ? {retryAt: task.retryAt} : {}),
             ...(task.state === 'pending' && task.heldByStop && a.status !== 'enabled'
               ? {heldByStop: true}
-              : {}),
-            // Applications run one at a time; name the wait instead of a free agent.
-            ...(task.state === 'pending' &&
-            task.lockKey === 'submit' &&
-            tasks.some(
-              (t) =>
-                t.id !== task.id &&
-                t.lockKey === 'submit' &&
-                ['running', 'reported', 'paused'].includes(t.state),
-            )
-              ? {waitingForApplication: true}
               : {}),
             ...(task.state === 'pending' &&
             automaticApplication(task) &&

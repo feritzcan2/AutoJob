@@ -261,7 +261,6 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
           q.answer != null &&
           q.recordId &&
           q.recordId !== assignedRecord.id &&
-          !q.instruction &&
           // A cover letter belongs to its own employer.
           !q.coverLetter &&
           !q.accessCheck &&
@@ -273,18 +272,24 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
       .sort((x, y) => y.answeredAt - x.answeredAt)) {
       const values = q.answerValues ?? {},
         answered = (q.fields ?? []).filter((f) => values[f.id] != null && values[f.id] !== '');
+      // An instruction answer replaces the form: what the user said to do
+      // instead, such as filling a field themselves left to the agent.
       const entries = answered.length
         ? answered.map((f) => ({
             question: f.label,
             answer: typeof values[f.id] === 'string' ? values[f.id] : JSON.stringify(values[f.id]),
           }))
-        : [{question: q.text, answer: q.answer}];
-      for (const {question, answer} of entries) {
+        : [{question: q.text, answer: q.answer, ...(q.instruction ? {instruction: true} : {})}];
+      for (const {question, answer, ...entry} of entries) {
         const key = question + '\n' + answer;
         if (seen.has(key)) continue;
         seen.add(key);
         if (answer.length > 200 && ++longAnswers > 3) continue;
-        earlierAnswers.push({question: question.slice(0, 200), answer: answer.slice(0, 600)});
+        earlierAnswers.push({
+          question: question.slice(0, 200),
+          answer: answer.slice(0, 600),
+          ...entry,
+        });
       }
     }
   }
@@ -438,7 +443,7 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
       ? {
           earlierAnswers: {
             answers: earlierAnswers,
-            rule: 'Answers the user gave for other records, newest first. Reuse every general fact about the user (gender, permits, languages, start date, notice period, hours, salary, contact details, past employers) even when this form words the question or its options differently: pick the option with the same meaning. Prefer the newest answer. Do not carry over a decision about another record (such as applying despite a requirement) or a text written for another company.',
+            rule: 'Answers the user gave for other records, newest first. Reuse every general fact about the user (gender, permits, languages, start date, notice period, hours, salary, contact details, past employers) even when this form words the question or its options differently: pick the option with the same meaning. Prefer the newest answer. An answer that tells you to fill the field yourself, in any language (instruction: true marks one given instead of the form), means: work it out from the saved facts and documents, here too, without asking again. Do not carry over a decision about another record (such as applying despite a requirement) or a text written for another company.',
           },
         }
       : {}),

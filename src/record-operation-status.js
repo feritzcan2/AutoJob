@@ -96,11 +96,9 @@ export function recordOperationStatus(record) {
             ? 'The workspace is stopped; this application continues when you start it.'
             : task.waitingForAnswers
               ? `Automatic applications wait while ${task.waitingForAnswers} or more applications await your answer; this one starts once you answer some.`
-              : task.waitingForApplication
-                ? 'Waiting for the current application to finish; applications run one at a time.'
-                : task.manual
-                  ? 'The first free agent will take this record.'
-                  : 'Waiting for an available agent.',
+              : task.manual
+                ? 'The first free agent will take this record.'
+                : 'Waiting for an available agent.',
         active: true,
       };
     if (task.state === 'reported')

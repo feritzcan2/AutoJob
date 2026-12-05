@@ -1811,8 +1811,8 @@ export function automationWorkflow({
         break;
       }
       case 'reserve_automation_action': {
-        // A cover letter field seen on this run's form pages must be filled
-        // before the submit; an optional one is not skipped.
+        // A required cover letter field seen on this run's form pages must be
+        // filled before the submit; an optional one stays empty.
         const coverLetter =
           active.recordOperation === 'execute' &&
           coverLetterStep(a, active.recordId, active.coverLetterFields, {

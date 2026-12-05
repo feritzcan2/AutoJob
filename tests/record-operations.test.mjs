@@ -488,6 +488,9 @@ test('preparation sees general answers the user gave for other records', async (
   const ask = (input) => f.db.askQuestion(f.id, {recordId: other.id, ...input});
   const fact = ask({text: 'Contact email?', fields: [{id: 'email', label: 'Email', type: 'text'}]});
   f.db.answerQuestion(f.id, fact.id, {email: 'me@example.test'});
+  // An instruction given instead of the form reaches later applications too.
+  const start = ask({text: 'Start date?', fields: [{id: 'date', label: 'Start', type: 'date'}]});
+  f.db.answerQuestion(f.id, start.id, {instruction: 'You can fill it in for me'});
   const login = ask({
     text: 'Log in',
     fields: [LOGGED_IN_FIELD],
@@ -510,8 +513,13 @@ test('preparation sees general answers the user gave for other records', async (
   const answers = automationTaskContext(f.db, f.id, f.db.run(f.launches.at(-1).id)).earlierAnswers
     .answers;
   assert.deepEqual(answers.at(-1), {question: 'Email', answer: 'me@example.test'});
+  assert.deepEqual(answers.at(-2), {
+    question: 'Start date?',
+    answer: 'You can fill it in for me',
+    instruction: true,
+  });
   assert.equal(answers.filter((a) => a.question === 'Weekly hours').length, 1);
-  assert.equal(answers.length, 27);
+  assert.equal(answers.length, 28);
 });
 
 test('requested changes to a reviewed draft reach the next preparation', async (t) => {

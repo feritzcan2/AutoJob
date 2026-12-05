@@ -17,6 +17,11 @@ export class WorkspaceTasks {
   CREATE INDEX IF NOT EXISTS workspace_tasks_batch ON workspace_tasks(workspace_id,json_extract(data,'$.batchId'));
   CREATE INDEX IF NOT EXISTS workspace_tasks_resume ON workspace_tasks(workspace_id) WHERE ${awaitingResume};
  `);
+    // Submissions used to share one 'submit' lock and ran one at a time; each
+    // now locks only its own record.
+    this.db.exec(`
+  UPDATE workspace_tasks SET lock_key='record:'||json_extract(data,'$.recordId'),data=json_set(data,'$.lockKey','record:'||json_extract(data,'$.recordId')) WHERE lock_key='submit' AND json_extract(data,'$.recordId') IS NOT NULL;
+ `);
   }
   atomic(fn) {
     const name = 'workspace_task_' + ++this.sequence;

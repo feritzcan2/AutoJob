@@ -319,7 +319,7 @@ test('the PDF page escapes the letter text and keeps its paragraphs', () => {
   assert.match(html, /<p>Dear &lt;team&gt;,<\/p><p>Line one<br>line two<\/p>/);
 });
 
-test('an optional cover letter field blocks the submit until an approved letter fills it', async (t) => {
+test('a required cover letter field blocks the submit until an approved letter fills it', async (t) => {
   const f = await fixture(t);
   await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
   await settle();
@@ -328,7 +328,7 @@ test('an optional cover letter field blocks the submit until an approved letter 
     uploads: [{uploadId: 'cv', label: 'Resume/CV — Attach'}],
     fields: [
       {label: 'Attach', question: 'Resume/CV *', required: true, type: 'file', filled: true},
-      {label: 'Attach', question: 'Cover Letter', type: 'file', filled},
+      {label: 'Attach', question: 'Cover Letter *', required: true, type: 'file', filled},
     ],
     submitControls: [{label: 'Submit application'}],
   });
@@ -349,12 +349,12 @@ test('an optional cover letter field blocks the submit until an approved letter 
     'browser_inspect_form',
     {},
   );
-  assert.match(inspected.coverLetter, /also an optional one.*request_cover_letter/);
+  assert.match(inspected.coverLetter, /requires a cover letter.*request_cover_letter/);
   await assert.rejects(
     formFlow(execute, false).call(f.id, execute.id, 'reserve_automation_action', {
       itemId: f.item.id,
     }),
-    /"Cover Letter".*request_cover_letter/,
+    /"Cover Letter \*".*request_cover_letter/,
   );
   const {questionId} = await formFlow(execute, false).call(
     f.id,
@@ -397,6 +397,46 @@ test('an optional cover letter field blocks the submit until an approved letter 
   await formFlow(execute, true).call(f.id, execute.id, 'reserve_automation_action', {
     itemId: f.item.id,
   });
+});
+
+test('an optional or unmarked cover letter field stays empty until the page demands it', async (t) => {
+  const f = await fixture(t);
+  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
+  await settle();
+  let letterField = {label: 'Attach', question: 'Cover Letter (optional)', required: false};
+  const formFlow = (run) =>
+    automationWorkflow({
+      workspace: f.workspace,
+      db: f.db,
+      run,
+      signal: {aborted: false},
+      browser: {
+        currentUrl: async () => f.item.url,
+        call: async () => ({
+          url: f.item.url,
+          uploads: [{uploadId: 'cv', label: 'Resume/CV — Attach'}],
+          fields: [
+            {label: 'Attach', question: 'Resume/CV *', required: true, type: 'file', filled: true},
+            {...letterField, type: 'file', filled: false},
+          ],
+          submitControls: [{label: 'Submit application'}],
+        }),
+      },
+      renderPdf: f.renderPdf,
+      report: (...args) => f.runtime.report(...args),
+    });
+  const execute = f.launches.at(-1),
+    inspect = () => formFlow(execute).call(f.id, execute.id, 'browser_inspect_form', {}),
+    reserve = () =>
+      formFlow(execute).call(f.id, execute.id, 'reserve_automation_action', {itemId: f.item.id});
+  assert.equal((await inspect()).coverLetter, undefined);
+  letterField = {label: 'Attach', question: 'Cover Letter'};
+  assert.equal((await inspect()).coverLetter, undefined);
+  await reserve();
+  // A failed submit that flags the field makes it required.
+  letterField = {label: 'Attach', question: 'Cover Letter', invalid: true};
+  assert.match((await inspect()).coverLetter, /requires a cover letter/);
+  await assert.rejects(reserve(), /request_cover_letter/);
 });
 
 test('a form without a cover letter field submits as before', async (t) => {
@@ -646,7 +686,9 @@ test('a cover letter chosen for every application fills the field as it is', asy
   await settle();
   const form = (filled) => ({
     url: f.item.url,
-    fields: [{label: 'Cover letter', question: 'Cover letter', type: 'textarea', filled}],
+    fields: [
+      {label: 'Cover letter', question: 'Cover letter', required: true, type: 'textarea', filled},
+    ],
     submitControls: [{label: 'Submit application'}],
   });
   const formFlow = (run, filled) =>
@@ -711,7 +753,8 @@ test('without a cover letter field the chosen letter goes to the upload for othe
   await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
   await settle();
   const execute = f.launches.at(-1);
-  let uploaded = false;
+  let uploaded = false,
+    otherRequired = false;
   const flow = automationWorkflow({
     workspace: f.workspace,
     db: f.db,
@@ -731,7 +774,16 @@ test('without a cover letter field the chosen letter goes to the upload for othe
           };
         return {
           url: f.item.url,
-          fields: [email],
+          fields: [
+            email,
+            {
+              label: 'Attach',
+              question: otherRequired ? 'Other *' : 'Other',
+              type: 'file',
+              filled: uploaded,
+              ...(otherRequired ? {required: true} : {}),
+            },
+          ],
           uploads: [
             {uploadId: 'cv', label: 'Resume/CV — Attach'},
             {uploadId: 'other', label: 'Other — Attach'},
@@ -751,8 +803,14 @@ test('without a cover letter field the chosen letter goes to the upload for othe
     undefined,
   );
   setCoverLetterFile(f.db, f.id, 'documents/My-Letter.txt', ['documents/My-Letter.txt']);
+  // An optional upload stays empty even with a letter chosen for every application.
+  assert.equal(
+    (await flow.call(f.id, execute.id, 'browser_inspect_form', {})).coverLetter,
+    undefined,
+  );
+  otherRequired = true;
   const inspected = await flow.call(f.id, execute.id, 'browser_inspect_form', {});
-  assert.match(inspected.coverLetter, /no cover letter field.*"Other — Attach".*My-Letter/);
+  assert.match(inspected.coverLetter, /no cover letter field.*"Other \*".*My-Letter/);
   assert.equal(inspected.coverLetterText, undefined);
   await assert.rejects(reserve(), /My-Letter/);
   await flow.call(f.id, execute.id, 'browser_upload_document', {

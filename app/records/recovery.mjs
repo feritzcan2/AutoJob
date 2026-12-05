@@ -84,7 +84,8 @@ export function recoverRecordOperations(db) {
         operation: op.id,
         capability: op.capability,
         request: recoveredRequest(db, a, task),
-        lockKey: kind === 'execute' ? 'submit' : task.lockKey,
+        // Submissions used to share the 'submit' lock; they lock their record now.
+        lockKey: task.lockKey === 'submit' ? 'record:' + task.recordId : task.lockKey,
         summary: 'Left unfinished when the app closed. It will continue once the browser connects.',
         recoveredAt: db.now(),
       });

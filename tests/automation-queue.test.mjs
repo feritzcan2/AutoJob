@@ -202,7 +202,7 @@ test('a stop holds queued submissions until the workspace starts again', async (
   f.db.enable(f.id);
   await f.runtime.tick();
   await settle();
-  // Auto mode queues one execute per scored record; submissions run one at a time.
+  // Auto mode queues one execute per scored record; the one worker takes one at a time.
   assert.equal(f.launches.filter((r) => r.recordOperation === 'execute').length, 1);
   assert.equal(
     f.runtime.queue.list(f.id, {states: ['pending']}).filter((t) => t.recordOperation === 'execute')
@@ -413,7 +413,7 @@ test('a pending question defers execution and the answer releases it even after 
   const scan = f.launches.at(-1);
   const task = await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
   assert.equal(task.request.direct, true);
-  assert.equal(task.lockKey, 'submit');
+  assert.equal(task.lockKey, 'record:' + item.id);
   const question = f.db.askQuestion(f.id, {recordId: item.id, text: 'Required date?'});
   await f.finish(scan);
   await f.runtime.tick();

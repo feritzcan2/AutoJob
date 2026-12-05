@@ -191,7 +191,12 @@ const methods = {
   },
   'windows.update': async (client, {windowId, focused}) => {
     if (!Number.isInteger(windowId)) throw Error('Invalid window id');
-    await chrome.windows.update(windowId, {focused: Boolean(focused)});
+    // A window minimized to keep a background popup out of the way opens again.
+    const minimized = focused && (await chrome.windows.get(windowId)).state === 'minimized';
+    await chrome.windows.update(windowId, {
+      focused: Boolean(focused),
+      ...(minimized ? {state: 'normal'} : {}),
+    });
     return {};
   },
   'debugger.attach': async (client, {tabId}) => {
@@ -324,37 +329,84 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   attachedBy.delete(source.tabId);
   send(client, {event: 'debugger.detach', tabId: source.tabId, reason});
 });
-// The selected tab of each window and the one selected before it. A service
-// worker restart forgets this; a popup then simply keeps the selection.
+// The selected tab of each window and the one selected before it, seeded on
+// start so a service worker restart still knows the current selection.
 const selection = new Map();
 chrome.tabs.onActivated.addListener(({tabId, windowId}) => {
   const current = selection.get(windowId)?.current;
   if (current !== tabId) selection.set(windowId, {current: tabId, previous: current});
 });
 chrome.windows.onRemoved.addListener((windowId) => selection.delete(windowId));
+chrome.tabs
+  .query({active: true})
+  .then((tabs) => {
+    for (const tab of tabs)
+      if (!selection.has(tab.windowId)) selection.set(tab.windowId, {current: tab.id});
+  })
+  .catch(() => {});
+// The focused Chrome window and the one focused before it. WINDOW_ID_NONE
+// means another application had the focus.
+const NO_WINDOW = chrome.windows.WINDOW_ID_NONE;
+let focus = {current: NO_WINDOW, previous: NO_WINDOW, at: 0, seen: false};
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId !== focus.current)
+    focus = {current: windowId, previous: focus.current, at: Date.now(), seen: true};
+});
+chrome.windows
+  .getLastFocused()
+  .then((window) => {
+    if (!focus.seen) focus = {...focus, current: window.focused ? window.id : NO_WINDOW};
+  })
+  .catch(() => {});
+// Chrome raises the window of a popup or a foreground new tab, also when a tab
+// working in the background opened it. Give the focus back to the Chrome window
+// the user had, or minimize the raised window when another application had it.
+// Chrome may raise the window just after the popup event, so check twice.
+async function returnFocus(windowId, focusedBefore) {
+  if (focusedBefore === windowId) return;
+  for (const wait of [0, 300]) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    const window = await chrome.windows.get(windowId).catch(() => null);
+    if (!window?.focused) continue;
+    await (
+      focusedBefore === NO_WINDOW
+        ? chrome.windows.update(windowId, {state: 'minimized'})
+        : chrome.windows.update(focusedBefore, {focused: true})
+    ).catch(() => {});
+  }
+}
 // Popups and new-tab links of a managed tab belong to the same task. Only the
 // navigation source counts: chrome.tabs reports the window's active tab as the
 // opener of any new tab, also one the user opens in the AutoJob window.
 chrome.webNavigation.onCreatedNavigationTarget.addListener(async ({sourceTabId, tabId}) => {
   const owners = [...clients].filter((client) => client.tabs.has(sourceTabId));
   if (!owners.length) return;
-  let tab;
+  let tab, source;
   try {
-    tab = await chrome.tabs.get(tabId);
+    [tab, source] = await Promise.all([chrome.tabs.get(tabId), chrome.tabs.get(sourceTabId)]);
   } catch {
     return;
   }
-  // Chrome selects a popup. One opened from a tab working in the background
-  // stays in the background too; the user keeps the tab they were looking at.
-  const seen = selection.get(tab.windowId),
-    before = seen?.current === tabId ? seen.previous : seen?.current;
-  if (tab.active && Number.isInteger(before) && before !== sourceTabId)
+  // What the user had before the popup: a focus change to the popup's window
+  // within the last second is the popup's own.
+  const raised = focus.current === tab.windowId && Date.now() - focus.at < 1000,
+    focusedBefore = raised ? focus.previous : focus.current,
+    seen = selection.get(tab.windowId),
+    before = seen?.current === tabId ? seen.previous : seen?.current,
+    sourceSelected =
+      source.windowId === tab.windowId ? before : selection.get(source.windowId)?.current,
+    // A popup of the page the user is looking at opens as Chrome opens it.
+    watching = focusedBefore === source.windowId && sourceSelected === sourceTabId;
+  // One opened from a tab working in the background stays in the background
+  // too; the user keeps the tab and the window they were looking at.
+  if (!watching && tab.active && Number.isInteger(before) && before !== tabId)
     await chrome.tabs.update(before, {active: true}).catch(() => {});
   for (const client of owners) {
     client.tabs.add(tabId);
     await remember(tabId);
     send(client, {event: 'tabs.created', tab: {...publicTab(tab), openerTabId: sourceTabId}});
   }
+  if (!watching) await returnFocus(tab.windowId, focusedBefore);
 });
 chrome.tabs.onRemoved.addListener((tabId, info) => {
   attachedBy.delete(tabId);
