@@ -59,6 +59,43 @@ export function coverLetterFields(form) {
   );
 }
 
+// Third-party page vocabulary for an upload slot that takes any further
+// document ("Other", "Additional documents"). Matched only against form labels.
+const OTHER_DOCUMENT_LABEL =
+  /\b(?:other|additional|further|supporting)\b|sonstige|weitere|zusätzliche|anlagen|diğer|\bek\s+(?:belge|dosya)|\bautres?\b|\botros?\b|\baltri\b|\boverige\b/i;
+const CV_LABEL = /\b(?:resume|résumé|curriculum vitae|cv|lebenslauf)\b|özgeçmiş/i;
+
+// The upload for other documents of a browser_inspect_form result, as a cover
+// letter control: on a form without a cover letter field it takes the letter
+// the user chose for every application. A CV slot never qualifies.
+export function otherDocumentUpload(form) {
+  const label = (c) => [c.question, c.label].filter(Boolean).join(' '),
+    other = (text) => OTHER_DOCUMENT_LABEL.test(text) && !CV_LABEL.test(text),
+    uploads = form?.uploads ?? [],
+    files = (form?.fields ?? []).filter((f) => f.type === 'file'),
+    field = files.find((f) => other(label(f)));
+  if (field) {
+    // File fields and upload entries list the same controls in page order.
+    const upload =
+      uploads.length === files.length
+        ? uploads[files.indexOf(field)]
+        : uploads.find((u) => other(u.label ?? ''));
+    return [
+      {
+        label: field.question || field.label,
+        type: 'file',
+        filled: field.filled === true,
+        other: true,
+        ...(upload ? {uploadId: upload.uploadId} : {}),
+      },
+    ];
+  }
+  const upload = uploads.find((u) => other(u.label ?? ''));
+  return upload
+    ? [{label: upload.label, type: 'file', filled: false, other: true, uploadId: upload.uploadId}]
+    : [];
+}
+
 // Merges a new inspection into the fields kept across the form's steps, per
 // label. An upload entry never shows which file it holds, so a field the app
 // saw receive the approved letter stays filled.
@@ -89,12 +126,15 @@ export function coverLetterUploaded(a, recordId, fields, uploadId, relative) {
 // this run waits for an automatically accepted letter. `fixedText` is the
 // text of the user's letter for every application, when it could be read.
 export function coverLetterStep(a, recordId, fields, {wait = false, fixedText = null} = {}) {
-  const empty = (fields ?? []).filter((f) => !f.filled);
+  // An upload for other documents takes only the letter chosen for every application.
+  const empty = (fields ?? []).filter((f) => !f.filled && (!f.other || a.coverLetterFile));
   if (!empty.length) return null;
   const names = empty.map((f) => `"${f.label}"`).join(', '),
     approved = approvedCoverLetter(a, recordId);
   if (approved)
     return `Fill the cover letter field ${names} with the approved cover letter ${approved.path}: upload that file to a file field, or type its text (in your saved answers) into a text box. Then call browser_inspect_form again before submitting.`;
+  if (a.coverLetterFile && empty.every((f) => f.other))
+    return `This form has no cover letter field, but it has an upload for other documents: ${names}. The user chose one cover letter for every application: ${a.coverLetterFile}. Upload that file there as it is with browser_upload_document; do not leave it empty. Never request or write another letter. Then call browser_inspect_form again before submitting.`;
   if (a.coverLetterFile)
     return `The user chose one cover letter for every application: ${a.coverLetterFile}. Fill the cover letter field ${names} with it as it is: upload that file to a file field with browser_upload_document${fixedText ? ', or type coverLetterText into a text box' : '; its text could not be read, so for a text box finish blocked with blocker category needs_answer'}. Never request or write another letter. Then call browser_inspect_form again before submitting.`;
   if (openCoverLetter(a, recordId) && wait)

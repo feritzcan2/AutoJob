@@ -43,7 +43,11 @@ jobs:
         run: |
           rustup toolchain install 1.90.0 --profile minimal
           cargo install cargo-audit --version 0.22.2 --locked --root "$RUNNER_TEMP/cargo-audit"
-          "$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file engine/Cargo.lock
+          # RUSTSEC-2026-0620 affects only the AVX-512 backend of curve25519-dalek 4.x,
+          # which is compiled on nightly alone; the engine builds on stable. It arrives
+          # through ed25519-dalek 2 in vendored TermLoop; drop this once TermLoop moves
+          # to ed25519-dalek 3.
+          "$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file engine/Cargo.lock --ignore RUSTSEC-2026-0620
       - run: pnpm vendor:verify
       - run: pnpm check
       - run: pnpm test
