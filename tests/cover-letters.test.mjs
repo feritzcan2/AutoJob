@@ -11,6 +11,7 @@ import {automationPrompt} from '../app/automation/prompts.mjs';
 import {
   approveCoverLetter,
   coverLetterBrief,
+  otherDocumentUpload,
   reviseCoverLetter,
   setCoverLetterAutoApprove,
   setCoverLetterFile,
@@ -684,4 +685,80 @@ test('a cover letter chosen for every application fills the field as it is', asy
   });
   setCoverLetterFile(f.db, f.id, null, []);
   assert.equal(f.db.get(f.id).coverLetterFile, null);
+});
+
+test('without a cover letter field the chosen letter goes to the upload for other documents', async (t) => {
+  assert.deepEqual(
+    otherDocumentUpload({
+      fields: [
+        {label: 'Attach', question: 'Resume/CV', type: 'file', filled: true},
+        {label: 'Attach', question: 'Other', type: 'file', filled: false},
+      ],
+      uploads: [
+        {uploadId: 'cv', label: 'Resume/CV — Attach'},
+        {uploadId: 'other', label: 'Attach'},
+      ],
+    }),
+    [{label: 'Other', type: 'file', filled: false, other: true, uploadId: 'other'}],
+  );
+  assert.deepEqual(otherDocumentUpload({uploads: [{uploadId: 'cv', label: 'Other CV'}]}), []);
+  assert.deepEqual(otherDocumentUpload({uploads: [{uploadId: 'a', label: 'Attach'}]}), []);
+
+  const f = await fixture(t);
+  const {mkdir} = await import('node:fs/promises');
+  await mkdir(path.join(f.workspace, 'documents'), {recursive: true});
+  await writeFile(path.join(f.workspace, 'documents', 'My-Letter.txt'), letter('Hiring'));
+  await f.runtime.runRecord(f.id, f.item.id, 'execute', {direct: true});
+  await settle();
+  const execute = f.launches.at(-1);
+  let uploaded = false;
+  const flow = automationWorkflow({
+    workspace: f.workspace,
+    db: f.db,
+    run: execute,
+    signal: {aborted: false},
+    browser: {
+      currentUrl: async () => f.item.url,
+      call: async (_, name, args) => {
+        if (name === 'browser_upload_document') {
+          uploaded = args.filePath.endsWith('My-Letter.txt');
+          return {action: 'uploaded'};
+        }
+        if (name === 'browser_snapshot')
+          return {
+            pageContext: {url: f.item.url, tabId: 'tab-1'},
+            content: [{type: 'text', text: `Page URL: ${f.item.url}\nApplication form`}],
+          };
+        return {
+          url: f.item.url,
+          fields: [email],
+          uploads: [
+            {uploadId: 'cv', label: 'Resume/CV — Attach'},
+            {uploadId: 'other', label: 'Other — Attach'},
+          ],
+          submitControls: [{label: 'Submit application'}],
+        };
+      },
+    },
+    renderPdf: f.renderPdf,
+    report: (...args) => f.runtime.report(...args),
+  });
+  const reserve = () =>
+    flow.call(f.id, execute.id, 'reserve_automation_action', {itemId: f.item.id});
+  // Without a letter chosen for every application the upload stays optional.
+  assert.equal(
+    (await flow.call(f.id, execute.id, 'browser_inspect_form', {})).coverLetter,
+    undefined,
+  );
+  setCoverLetterFile(f.db, f.id, 'documents/My-Letter.txt', ['documents/My-Letter.txt']);
+  const inspected = await flow.call(f.id, execute.id, 'browser_inspect_form', {});
+  assert.match(inspected.coverLetter, /no cover letter field.*"Other — Attach".*My-Letter/);
+  assert.equal(inspected.coverLetterText, undefined);
+  await assert.rejects(reserve(), /My-Letter/);
+  await flow.call(f.id, execute.id, 'browser_upload_document', {
+    ref: 'other',
+    filePath: 'documents/My-Letter.txt',
+  });
+  assert.ok(uploaded);
+  await reserve();
 });

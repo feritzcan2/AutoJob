@@ -88,6 +88,7 @@ import {
   saveCoverLetter,
   finishCoverLetter,
   coverLetterFields,
+  otherDocumentUpload,
   coverLetterUploaded,
   mergeCoverLetterFields,
   coverLetterStep,
@@ -1889,7 +1890,16 @@ export function automationWorkflow({
                 labels: new Set((result.submitControls ?? []).map((c) => spaced(c.label))),
               }
             : null;
-        const coverFields = active.recordOperation === 'execute' ? coverLetterFields(result) : [];
+        let coverFields = active.recordOperation === 'execute' ? coverLetterFields(result) : [];
+        // Without a cover letter field on this run's form pages, the letter the
+        // user chose for every application goes to the upload for other documents.
+        if (
+          active.recordOperation === 'execute' &&
+          !coverFields.length &&
+          db.get(id).coverLetterFile &&
+          !(db.run(run.id).coverLetterFields ?? []).some((f) => !f.other)
+        )
+          coverFields = otherDocumentUpload(result);
         if (coverFields.length) {
           // Kept per label across the form's steps; a later inspection updates `filled`.
           const current = db.run(run.id),
@@ -1904,7 +1914,9 @@ export function automationWorkflow({
             result = {
               ...result,
               coverLetter: step,
-              ...(fixedText ? {coverLetterText: fixedText} : {}),
+              ...(fixedText && !coverFields.every((f) => f.other)
+                ? {coverLetterText: fixedText}
+                : {}),
             };
         }
         break;
