@@ -13,6 +13,7 @@ import {holdForTechnicalRetry} from './recovery.mjs';
 import {searchLearning, searchLearningSummary} from '../sources/search-learning.mjs';
 import {recipeNeedsTerms} from '../sources/recipe.mjs';
 import {recordBlocker} from '../records/blockers.mjs';
+import {submissionUnsent} from '../records/submission.mjs';
 
 // finish_automation_run: check that the reported status is backed by the saved
 // task state, ask the user what only they can answer, then report the run.
@@ -126,8 +127,15 @@ export function finishAutomationRun({
     active.recordId &&
     !loginAsked
   ) {
-    const item = db.result(id, active.recordId);
-    if (item.status === 'uncertain' || (item.status === 'executing' && active.actionId === item.id))
+    const item = db.result(id, active.recordId),
+      // A reservation that sent nothing is released when the run ends; the
+      // agent's own blocker stands.
+      unsent =
+        item.status === 'executing' && active.actionId === item.id && submissionUnsent(active);
+    if (
+      !unsent &&
+      (item.status === 'uncertain' || (item.status === 'executing' && active.actionId === item.id))
+    )
       blocker = {
         category: 'technical',
         reason: 'The submission result could not be confirmed.',

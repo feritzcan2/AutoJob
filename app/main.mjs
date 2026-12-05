@@ -23,6 +23,7 @@ import {createScanFailureReporter} from './system/scan-failure-report.mjs';
 import {createApplicationFailureReporter} from './system/application-failure-report.mjs';
 import {diagnosticsSetting, sentryTransport} from './system/diagnostics.mjs';
 import {startUsageReporting} from './system/usage-report.mjs';
+import {starPrompt} from './system/star-prompt.mjs';
 import {registerSettingsServices} from './system/settings-services.mjs';
 import {openedInBackground, startBackgroundMode} from './system/background.mjs';
 import {JevSettings} from './jev/settings.mjs';
@@ -296,6 +297,13 @@ async function boot() {
     installId: diagnostics.installId,
   });
   handle('scan-reports-status', () => diagnostics.status());
+  const star = starPrompt(path.join(data, 'star-prompt.json'), {db: core.db});
+  handle('star-prompt-status', () => star.status());
+  handle('star-prompt-answer', async (choice) => {
+    const result = await star.answer(choice);
+    if (choice === 'star') await shell.openExternal(result.url);
+    return result;
+  });
   handle('scan-reports-set', (value) => diagnostics.set(value === true));
   const web = registerAutomationServices({
     root,

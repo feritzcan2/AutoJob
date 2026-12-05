@@ -90,6 +90,7 @@ export async function selectAutocomplete(slot, args, owner, reader) {
       return {
         identity: guard.filter((_, i) => i !== 7 && i !== 17),
         value: widget.value ?? e.value,
+        announced: c.announced?.(e) ?? '',
         valid: (e.validity?.valid ?? true) && e.getAttribute('aria-invalid') !== 'true',
         ...widget,
         options: widget.options.map((o) => ({...o, point: c.clickPoint(c.nodes.get(o.node))})),
@@ -168,12 +169,21 @@ export async function selectAutocomplete(slot, args, owner, reader) {
         await typeQuery(slot.page, input, args.text);
       } else await input.focus();
     }
-    let match;
-    const deadline = Date.now() + 2500;
+    let match,
+      sawOptions = false;
+    // A site may announce suggestions, or mark the field expanded, before its
+    // options can be read; wait somewhat longer then, still bounded.
+    const started = Date.now();
+    const waiting = () =>
+      Date.now() < started + 2500 ||
+      (Date.now() < started + 6000 &&
+        !current.options.length &&
+        Boolean(current.announced || current.expanded));
     do {
       current = await read();
       if (!current || !same(current.identity, initial.identity))
         return await stop('stale', 'The field changed; nothing was selected.');
+      sawOptions ||= current.options.length > 0;
       if (listOnly) {
         if (current.options.length) break;
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -193,12 +203,14 @@ export async function selectAutocomplete(slot, args, owner, reader) {
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
-    } while (Date.now() < deadline);
-    // A failed or leftover query can filter every option away. Clear it once
-    // and read the unfiltered list, so the result names the real choices.
+    } while (waiting());
+    // A failed query can filter every shown option away. Clear it once and
+    // read the unfiltered list, so the result names the real choices. Without
+    // any option seen the query is kept: nothing shows that it filtered.
     let cleared = false;
     if (
       !match &&
+      sawOptions &&
       !current.options.length &&
       current.editable !== false &&
       normalize(String(current.value ?? ''))
@@ -242,6 +254,14 @@ export async function selectAutocomplete(slot, args, owner, reader) {
           break;
       }
     }
+    // The query in the field (a dropdown's caption is not a query).
+    const query =
+      current.editable === false
+        ? normalize(args.text ?? '')
+        : normalize(String(current.value ?? ''));
+    const unread = current.announced
+      ? `The page announces suggestions ("${current.announced}"), but no option could be read from it; nothing was selected. `
+      : '';
     if (listOnly)
       return {
         status: 'ready',
@@ -254,14 +274,23 @@ export async function selectAutocomplete(slot, args, owner, reader) {
         options: current.options.map(({label, selected}) => ({label, selected})),
         message: seen.size
           ? 'Nothing was selected. Call again with option set to the exact label (from suggestions) that matches the proven answer; typed text alone is cleared when the field loses focus.'
-          : 'No option is shown for this query. Do not guess; clear the query with text="" to read the list.',
+          : unread
+            ? unread + 'Do not guess; inspect the form or report that the options cannot be read.'
+            : query
+              ? 'No option is shown for this query. Do not guess; clear the query with text="" to read the list.'
+              : 'No option is shown, and the query is empty. Do not guess; type the start of the proven answer as text, or report that the field offers no options.',
       };
     if (!match)
       return await stop(
         'needs_selection',
         cleared && seen.size
           ? `No option matches "${args.text ?? args.option}"; the query was cleared and suggestions is the full list this field offers. Pick the option with the same meaning as the proven answer, or ask/report if none fits; do not search again for a value that is not offered.`
-          : 'No option matches exactly, also after scrolling the whole list. Pick the returned option with the same meaning as the proven answer; do not repeat the same query.',
+          : seen.size
+            ? 'No option matches exactly, also after scrolling the whole list. Pick the returned option with the same meaning as the proven answer; do not repeat the same query.'
+            : unread
+              ? unread +
+                'Do not repeat the same query; inspect the form, or report that the options cannot be read.'
+              : `No option was shown${query ? ` for "${query}"` : ''}; nothing was selected. Do not repeat the same query; try a shorter query the proven answer starts with, or report that the field offers no matching option.`,
         {suggestions: [...seen].slice(0, 300), ...(cleared ? {query: ''} : {})},
       );
     // A dropdown list, or an option outside the visible part of the popup
@@ -337,14 +366,14 @@ export async function selectAutocomplete(slot, args, owner, reader) {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     } while (Date.now() < verifyUntil);
-    // Some widgets display a shortened value (e.g. +49 for Germany +49).
-    // Reopen the same observed control and require the exact option's selected
-    // state; never infer a match from a substring or the click itself.
+    // Some widgets display a shortened value (e.g. +49 for Germany +49), or
+    // none the reader recognises. Reopen the same observed control and require
+    // the exact option's selected state; never infer a match from a substring
+    // or the click itself.
     if (!verified) {
       let state = await read();
       if (
-        state?.selectedLabels.length &&
-        state.valid &&
+        state?.valid &&
         !state.expanded &&
         same(state.identity, initial.identity) &&
         state.point

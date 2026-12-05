@@ -143,7 +143,7 @@ export async function inspectApplicationForm(page, slot = null) {
           submitControls: queryAll(root, 'button,input[type="submit"],[role="button"]')
             .filter(visible)
             .filter((e) =>
-              /submit|send application|bewerb|apply|başvur|gönder/i.test(
+              /submit|send application|^send$|bewerb|apply|başvur|gönder|absenden|abschicken|^(?:envoyer|enviar|invia|verzenden)\b|postuler/i.test(
                 clean(e.getAttribute('aria-label') || e.innerText || e.value || ''),
               ),
             )
@@ -194,16 +194,20 @@ export async function inspectApplicationForm(page, slot = null) {
               e.closest('[lang]')?.getAttribute('lang') || document.documentElement.lang;
             if (language) field.language = language;
             // A searchable combobox input is empty after a choice; the choice
-            // shows next to it.
+            // shows next to it. A dropdown counts as filled by its chosen
+            // value (a marked option or a caption its hidden store confirms),
+            // never by a placeholder caption.
+            const chosen = (n) => window.__jevFast?.autocomplete?.(n)?.selectedLabels;
             if (type !== 'password')
               field.filled = dropdown
-                ? Boolean(caption(e))
+                ? Boolean(chosen(e)?.length ?? caption(e))
                 : picker
                   ? // Page vocabulary for an unchosen picker caption.
                     !/^(?:select|choose|pick|please (?:select|choose)|bitte (?:wählen|auswählen)|auswählen|wählen sie|seçiniz|seçin|sélectionnez|choisissez|seleccione|selecciona)\b/i.test(
                       caption(e),
                     ) && Boolean(caption(e))
-                  : window.__jevFast?.combo?.(e)?.values.length
+                  : window.__jevFast?.combo?.(e)?.values.length ||
+                      (e.tagName === 'INPUT' && chosen(e)?.length)
                     ? true
                     : ['checkbox', 'radio'].includes(type)
                       ? Boolean(e.checked || e.getAttribute('aria-checked') === 'true')

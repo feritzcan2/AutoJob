@@ -12,7 +12,7 @@ const NOT_SUBMIT = /\b(cancel|back|previous|zurück|abbrechen|iptal|geri|search|
 const CONFIRMED =
   /thank you for (?:applying|your application|submitting)|application (?:has been |was )?(?:submitted|received|sent)|(?:we|we've|we have) received your application|successfully (?:submitted|applied|sent)|your application is submitted|bewerbung (?:wurde |ist )?(?:erfolgreich )?(?:gesendet|abgeschickt|eingegangen|übermittelt|abgesendet)|vielen dank für (?:ihre|deine) bewerbung|başvuru(?:nuz|n)? (?:alındı|gönderildi|iletildi|tamamlandı)|candidature (?:envoyée|a été envoyée)|solicitud enviada/i;
 const FAILED =
-  /error (?:submitting|sending)|submission (?:failed|error)|failed to (?:submit|send)|could not (?:be )?(?:submit|submitted|send|sent)|unable to submit|something went wrong|fehler beim (?:senden|absenden|übermitteln)|konnte nicht (?:gesendet|übermittelt) werden|gönderilemedi|bir hata oluştu|gönderim başarısız/i;
+  /error (?:submitting|sending)|submission (?:failed|error)|failed to (?:submit|send)|could not (?:be )?(?:submit|submitted|send|sent)|unable to submit|something went wrong|schiefgelaufen|fehler beim (?:senden|absenden|übermitteln)|konnte nicht (?:gesendet|übermittelt) werden|gönderilemedi|bir hata oluştu|gönderim başarısız/i;
 const VALIDATION =
   /\b(?:is required|required field|this field is required|please (?:fill|complete|enter|select|upload|provide)|pflichtfeld|bitte (?:ausfüllen|auswählen|eingeben)|zorunlu alan|lütfen (?:doldurun|seçin|girin))\b/i;
 
@@ -86,6 +86,29 @@ export function classifySubmission(text, before = '') {
   return {outcome: 'unknown', quote: null, formGone};
 }
 
+// A click with the reservation held that only opened another site handed the
+// application over: nothing was submitted, and the form there still needs the
+// final submit. Submit clicks are not handoffs; their page is classified.
+export function handoffGuidance(url) {
+  return `This click opened ${new URL(url).host}, another site: it handed the application over and did not submit it. Your reservation still holds. Continue the application on this page: call browser_inspect_form, fill the form, then click its final submit button once. If this page says the listing is no longer available or not found, read it once more and call record_automation_outcome with status=closed and that exact sentence as evidence.`;
+}
+
+// Nothing was sent: the last submit click only brought a field error, or the
+// run handed the application to another site after its last submit click
+// (none, or one the site reported as failed).
+export function submissionUnsent(run) {
+  const last = run.submission;
+  if (last?.outcome === 'validation' && !last.formGone) return true;
+  if (!run.handoff) return false;
+  return !last || (last.outcome === 'error' && run.handoff.at > last.at);
+}
+
+// The record as it was before a reservation that sent nothing.
+export function releasedReservation(item) {
+  const {reservedFrom, ...rest} = item;
+  return {...rest, status: reservedFrom ?? 'found'};
+}
+
 // Throws the agent-facing reason when the click must not happen.
 export function assertSubmitAllowed(run, label) {
   const name = JSON.stringify(String(label ?? '').slice(0, 80));
@@ -98,7 +121,7 @@ export function assertSubmitAllowed(run, label) {
       `${name} may be a submit button. Call reserve_automation_action first, then click this button once.`,
     );
   const previous = run.submission;
-  if (previous && previous.outcome !== 'validation')
+  if (previous && !submissionUnsent(run))
     throw Error(
       `Submission was already attempted (outcome: ${previous.outcome}). Do not click again. Read the page and record it with record_automation_outcome: completed if a confirmation is visible, otherwise uncertain.`,
     );

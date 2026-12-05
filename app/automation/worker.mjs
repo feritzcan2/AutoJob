@@ -57,6 +57,7 @@ import {
   classifySubmission,
   assertSubmitAllowed,
   submissionGuidance,
+  handoffGuidance,
 } from '../records/submission.mjs';
 import {automationTaskContext, conversationContextVersion} from './task-context.mjs';
 import {automationRunHistory} from './continuation.mjs';
@@ -362,6 +363,20 @@ export function automationWorkflow({
       (!run.sourceUrl || sameSite(run.sourceUrl, 'https://' + response.siteWait.site))
     )
       db.putRun({...db.run(run.id), siteWait: response.siteWait});
+  };
+  // With the reservation held, a step that lands on another site hands the
+  // application over: the app notes it, so nothing counts as sent until the
+  // final submit there.
+  const handoffStart = async () =>
+    db.run(run.id).actionId
+      ? (snapshots.current?.url ?? (await browser.currentUrl(id).catch(() => null)))
+      : null;
+  const noteHandoff = (beforeUrl) => {
+    const active = db.run(run.id),
+      url = snapshots.current?.url;
+    if (!active.actionId || !beforeUrl || !url || sameSite(beforeUrl, url)) return null;
+    db.putRun({...active, handoff: {from: beforeUrl, url, at: db.now()}});
+    return handoffGuidance(url);
   };
   const inspect = async ({research = false, response: provided, jev = false} = {}) => {
     snapshots.invalidate();
@@ -1828,7 +1843,8 @@ export function automationWorkflow({
       case 'browser_open': {
         const research = active.kind === 'interview';
         db.spendStep(id, run.id, {research});
-        const url = research ? researchUrl(args.url) : webUrl(args.url);
+        const url = research ? researchUrl(args.url) : webUrl(args.url),
+          beforeUrl = await handoffStart();
         snapshots.invalidate();
         const response = await callBrowser(id, 'browser_navigate', {url}, run.id);
         if (response.isError)
@@ -1842,6 +1858,8 @@ export function automationWorkflow({
           operationFor(db.template(a.templateId), active.operation).effect === 'read'
         )
           result = await recheckPage(result.url);
+        const handoff = noteHandoff(beforeUrl);
+        if (handoff) result.handoff = handoff;
         break;
       }
       case 'browser_tabs':
@@ -2109,7 +2127,11 @@ export function automationWorkflow({
         // The final submit click is gated by the app: execute task, reservation
         // first, one click. The fresh page is then classified from evidence.
         const submitLabel =
-          args.operation === 'click' ? clickTargetLabel(snapshots.current, args.ref) : null;
+          args.operation === 'click'
+            ? // browser_inspect_form drops the current page observation; the
+              // last one still names this target.
+              clickTargetLabel(snapshots.current ?? lastSnapshot, args.ref)
+            : null;
         const submitClick =
           isSubmitLabel(submitLabel) ||
           (Boolean(submitLabel) &&
@@ -2122,7 +2144,8 @@ export function automationWorkflow({
             ? contactClick(db.activeRun(id, run.id), submitLabel, submitClick)
             : null;
         if (submitClick && !contactTask) assertSubmitAllowed(db.activeRun(id, run.id), submitLabel);
-        const beforeSubmit = submitClick ? (snapshots.current?.text ?? '') : '';
+        const beforeSubmit = submitClick ? (snapshots.current?.text ?? '') : '',
+          beforeUrl = await handoffStart();
         snapshots.invalidate();
         const response = await callBrowser(id, operation, parameters, run.id);
         if (contactSpend === 'send' && response.action?.executed !== false)
@@ -2155,6 +2178,10 @@ export function automationWorkflow({
             ...(await inspect({research})),
             ...(response.action ? {action: response.action} : {}),
           };
+        if (!submitClick && !contactTask) {
+          const handoff = noteHandoff(beforeUrl);
+          if (handoff) result.handoff = handoff;
+        }
         if (response.siteWait && active.recordId)
           result.siteWaitGuidance =
             'This site asked to slow down, so the step was not executed. Do not retry it now. Call finish_automation_run with status=blocked; the app resumes this record after the wait from the same tab.';
@@ -2172,6 +2199,18 @@ export function automationWorkflow({
               ...(response.action ? {action: response.action} : {}),
             };
             outcome = classifySubmission(snapshots.current?.text ?? '', beforeSubmit);
+          }
+          // A field that shows an error after the click (often below the fold,
+          // or worded without "required") means the form refused it.
+          if (outcome.outcome === 'unknown' && !outcome.formGone && !openedTab?.tabId) {
+            const checked = await callBrowser(id, 'browser_inspect_form', {}, run.id),
+              error = checked?.missingRequired?.find((f) => f.validationMessage);
+            if (error)
+              outcome = {
+                outcome: 'validation',
+                quote: `${error.label ?? 'Field'}: ${error.validationMessage}`.slice(0, 240),
+                formGone: false,
+              };
           }
           // A CAPTCHA the user must solve stopped the submission on this page.
           const challenge =

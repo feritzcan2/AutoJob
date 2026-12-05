@@ -11,6 +11,7 @@ import {workerTerminals} from './worker-terminals.js';
 import {activityPanels} from './activity-panels.js';
 import {configPage} from './config.js';
 import {updateBadge} from './updates.js';
+import {starPromptCard} from './star-prompt.js';
 import './style.css';
 import './question-form.css';
 import './termloop-theme.css';
@@ -241,6 +242,7 @@ jevStatus.setAttribute('role', 'alert');
 jevStatus.hidden = true;
 jevStatus.append(element('b'), element('small'));
 chromeStatus.before(jevStatus);
+starPromptCard(api, jevStatus, {notice});
 const chromeProfileDialog = createChromeProfileDialog({
   loadProfiles: async () => {
     chromeProfiles = await api.chromeProfiles();

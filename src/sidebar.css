@@ -430,6 +430,53 @@ aside nav button:hover .nav-icon {
   margin-top: 20px;
 }
 
+/* GitHub star request: sits above the status cards and the footer. */
+.star-prompt {
+  margin: auto 0 8px;
+  padding: 12px;
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+.star-prompt[hidden] {
+  display: none;
+}
+.star-prompt b:before {
+  content: '★';
+  margin-right: 7px;
+  color: var(--warning);
+}
+.star-prompt small {
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.star-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.star-prompt button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.star-prompt button.link:hover {
+  color: var(--text);
+}
+.star-prompt:not([hidden]) ~ .jev-status,
+.star-prompt:not([hidden]) ~ .chrome-status,
+.star-prompt:not([hidden]) ~ .sidebar-bottom {
+  margin-top: 0;
+}
+
 /* Footer */
 .sidebar-bottom {
   position: static;

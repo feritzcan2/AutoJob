@@ -11,6 +11,7 @@ import {
 import {answerContinuation} from '../continuation.mjs';
 import {validateRecordTask} from '../../records/operations.mjs';
 import {sameSite} from '../../browser/site-access.mjs';
+import {submissionUnsent, releasedReservation} from '../../records/submission.mjs';
 import {
   recipeValues,
   recipeReplay,
@@ -205,7 +206,11 @@ export const runMethods = {
         throw Error('A partial run requires a saved source checkpoint');
       if (run.actionId) {
         const item = this.result(id, run.actionId);
-        if (item.status === 'executing')
+        // A reservation that sent nothing (a field error, or a handoff to
+        // another site without its final submit) leaves the record unsent.
+        if (item.status === 'executing' && submissionUnsent(run))
+          this.putResult(releasedReservation(item));
+        else if (item.status === 'executing')
           this.putResult({
             ...item,
             status: 'uncertain',

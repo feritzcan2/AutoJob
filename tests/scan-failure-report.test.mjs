@@ -186,6 +186,7 @@ test('the reporter tags the event with the anonymous install id', async () => {
   await report({id: 'run-1', kind: 'run', status: 'failed', sourceUrl: source, summary: 'x'});
   const event = JSON.parse(bodies[0].split('\n')[2]);
   assert.equal(event.tags.install_id, 'install-1');
+  assert.deepEqual(event.user, {id: 'install-1'});
   const failing = createScanFailureReporter({
     dsn: 'https://publickey@o1.ingest.example.test/42',
     release: '0.1.20',
@@ -200,6 +201,7 @@ test('the reporter tags the event with the anonymous install id', async () => {
   });
   await failing({id: 'run-2', kind: 'run', status: 'failed', sourceUrl: source, summary: 'x'});
   assert.equal(JSON.parse(bodies[1].split('\n')[2]).tags.install_id, undefined);
+  assert.equal(JSON.parse(bodies[1].split('\n')[2]).user, undefined);
 });
 
 test('the reporter posts one envelope per run and swallows network errors', async () => {

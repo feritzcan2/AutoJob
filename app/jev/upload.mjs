@@ -2,16 +2,25 @@ import path from 'node:path';
 import {readFile} from 'node:fs/promises';
 // A hidden native file input is usable only through a rendered associated UI.
 export function uploadDetails(e) {
-  const rendered = (n) =>
+  const shown = (n) =>
     n?.isConnected &&
     !n.closest('[inert],[aria-hidden="true"]') &&
-    n.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) &&
-    n.getBoundingClientRect().width > 1 &&
-    n.getBoundingClientRect().height > 1;
+    n.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const rendered = (n) =>
+    shown(n) && n.getBoundingClientRect().width > 1 && n.getBoundingClientRect().height > 1;
   if (!e.isConnected || e.disabled) return null;
   if (e.closest('[inert],[aria-hidden="true"]')) return null;
   const root = e.getRootNode();
-  for (let h = root.host; h; h = h.getRootNode().host) if (!rendered(h)) return null;
+  // A shadow host may have no size of its own while a positioned dialog inside
+  // it is on screen; the input's own UI below must still be rendered.
+  // A display:contents host has no box at all; its nearest boxed ancestor decides.
+  const hostShown = (h) => {
+    let n = h;
+    while (n && getComputedStyle(n).display === 'contents')
+      n = n.parentElement ?? n.getRootNode().host;
+    return !h.closest('[inert],[aria-hidden="true"]') && (!n || shown(n));
+  };
+  for (let h = root.host; h; h = h.getRootNode().host) if (!hostShown(h)) return null;
   const labels = [...(e.labels ?? [])];
   const refs = (e.getAttribute('aria-labelledby') || '')
     .split(/\s+/)
@@ -34,7 +43,7 @@ export function uploadDetails(e) {
     localTrigger ||= [...p.querySelectorAll('button,[role=button],a,[role=link]')].some(
       (n) =>
         rendered(n) &&
-        /upload|attach|browse|select files?|choose files?|resume|cv|hochladen|anhängen|anfügen|datei auswählen|yükle|add file|datei hinzufügen|dosya ekle/i.test(
+        /upload|attach|browse|select files?|choose files?|resume|cv|hochladen|anhängen|anfügen|dateien? auswählen|yükle|add file|datei hinzufügen|dosya ekle/i.test(
           n.textContent || n.getAttribute('aria-label') || '',
         ),
     );
@@ -84,7 +93,7 @@ export function isUploadTrigger({input, node}) {
   if (input === target || [...(input.labels ?? [])].some((label) => label.contains(target)))
     return true;
   if (
-    !/^(select files?|choose files?|browse|upload(?: file)?|attach(?: file)?|dosya seç|datei auswählen)$/i.test(
+    !/^(select files?|choose files?|browse|upload(?: file)?|attach(?: file)?|dosya seç|dateien? auswählen)$/i.test(
       (target.innerText || target.getAttribute('aria-label') || '').trim(),
     )
   )
@@ -98,6 +107,38 @@ export function isUploadTrigger({input, node}) {
     if (p.contains(target)) return true;
   }
   return false;
+}
+
+// The file input an upload button stands for: the input itself, the input of
+// its label or aria-controls, or the only file input in the nearest box
+// around the button, looking through open shadow roots. Runs in the page.
+export function associatedFileInput(node) {
+  const target = window.__jevFast?.nodes.get(node);
+  if (!target?.isConnected) return null;
+  const isFile = (e) => e instanceof HTMLInputElement && e.type === 'file' && !e.disabled;
+  const deep = (root, found = []) => {
+    for (const e of root.querySelectorAll('*')) {
+      if (isFile(e)) found.push(e);
+      if (e.shadowRoot) deep(e.shadowRoot, found);
+    }
+    return found;
+  };
+  if (isFile(target)) return target;
+  const label = target.closest('label');
+  if (label && isFile(label.control)) return label.control;
+  const root = target.getRootNode();
+  for (const id of (target.getAttribute('aria-controls') || '').split(/\s+/).filter(Boolean)) {
+    const e = root.getElementById?.(id);
+    if (isFile(e)) return e;
+  }
+  for (let p = target, depth = 0; p && depth < 8; depth++) {
+    const inputs = deep(p);
+    if (inputs.length === 1) return inputs[0];
+    // Several file fields around the button: none of them is its own.
+    if (inputs.length > 1 || p.matches('form,body,dialog,[role=dialog]')) return null;
+    p = p.parentElement ?? p.getRootNode().host ?? null;
+  }
+  return null;
 }
 
 export function validateUploadPurpose(label, filename) {

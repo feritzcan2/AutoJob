@@ -2653,3 +2653,216 @@ test('automatic applying needs the minimum score and skips records kept out when
     null,
   );
 });
+
+// A reserved click that only opens another site hands the application over:
+// nothing was sent there, so the page there decides the outcome.
+function handoffFlow(f, run, item, {after}) {
+  let page = {
+    url: item.url,
+    text: 'Result\nApply directly on the company website',
+    clickTargets: [{targetId: 'e1', label: 'Apply now'}],
+  };
+  const browser = {
+    currentUrl: async () => page.url,
+    call: async (_id, name) => {
+      if (name === 'browser_click') page = after;
+      return {
+        jevPage: page,
+        content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+        action: {executed: true},
+      };
+    },
+  };
+  return automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser,
+    report: (...args) => f.runtime.report(...args),
+  });
+}
+
+test('a reserved click that opens a closed listing on another site records it closed', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1),
+    closed = 'This job is no longer accepting applications on our careers site';
+  const flow = handoffFlow(f, run, item, {
+    after: {url: 'https://employer.test/jobs/1', text: closed, clickTargets: []},
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await flow.call(f.id, run.id, 'reserve_automation_action', {itemId: item.id});
+  const result = await flow.call(f.id, run.id, 'browser_interact', {
+    operation: 'click',
+    ref: 'e1',
+  });
+  assert.match(result.handoff, /employer\.test, another site/);
+  assert.equal(result.submission, undefined);
+  await assert.rejects(
+    flow.call(f.id, run.id, 'record_automation_outcome', {
+      status: 'uncertain',
+      evidence: 'No confirmation.',
+    }),
+    /Nothing was sent/,
+  );
+  await flow.call(f.id, run.id, 'record_automation_outcome', {status: 'closed', evidence: closed});
+  await flow.call(f.id, run.id, 'finish_automation_run', {
+    status: 'completed',
+    summary: 'The listing is closed.',
+  });
+  await settle();
+  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
+  assert.equal(row.status, 'dismissed');
+  assert.equal(row.closed.evidence, closed);
+});
+
+test('a handoff without the final submit leaves the record unsent with the agent blocker', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  const flow = handoffFlow(f, run, item, {
+    after: {
+      url: 'https://jobs.employer.test/apply',
+      text: 'Application form\nPostal code',
+      fillFields: [{fieldId: 'f1'}],
+      clickTargets: [],
+    },
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await flow.call(f.id, run.id, 'reserve_automation_action', {itemId: item.id});
+  await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  await flow.call(f.id, run.id, 'finish_automation_run', {
+    status: 'blocked',
+    summary: 'The postal code field rejects every value.',
+    blocker: {
+      category: 'site_problem',
+      reason: 'The postal code field rejects every value.',
+      userAction: 'Apply on the open tab yourself',
+    },
+  });
+  await f.runtime.finish(f.id, 'blocked', 'Stopped', run.workerId);
+  await settle();
+  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
+  assert.equal(row.status, 'prepared');
+  assert.equal(row.reservedFrom, undefined);
+  assert.equal(row.recordAction.lastTask.blocker.category, 'site_problem');
+  assert.equal(recordOperationStatus(row).label, 'Site problem');
+});
+
+test('a submit click that only brought a field error leaves the record unsent', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  let clicked = false;
+  const form = (text) => ({
+    url: item.url,
+    text,
+    fillFields: [{fieldId: 'f1'}],
+    clickTargets: [{targetId: 'e1', label: 'Submit application'}],
+  });
+  const browser = {
+    currentUrl: async () => item.url,
+    call: async (_id, name) => {
+      if (name === 'browser_click') clicked = true;
+      const page = clicked
+        ? form('Job Application\nMissing entry for required field')
+        : form('Job Application');
+      return {
+        jevPage: page,
+        content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+        action: {executed: true},
+      };
+    },
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser,
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await flow.call(f.id, run.id, 'reserve_automation_action', {itemId: item.id});
+  const result = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  assert.equal(result.submission.outcome, 'validation');
+  await assert.rejects(
+    flow.call(f.id, run.id, 'record_automation_outcome', {
+      status: 'uncertain',
+      evidence: 'A field error.',
+    }),
+    /Nothing was sent/,
+  );
+  await flow.call(f.id, run.id, 'finish_automation_run', {
+    status: 'blocked',
+    summary: 'A required question has no saved answer.',
+    blocker: {
+      category: 'technical',
+      reason: 'A required question has no saved answer.',
+      userAction: 'Answer it',
+    },
+  });
+  await f.runtime.finish(f.id, 'blocked', 'Stopped', run.workerId);
+  await settle();
+  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
+  assert.equal(row.status, 'prepared');
+  assert.equal(
+    row.recordAction.lastTask.blocker.reason,
+    'A required question has no saved answer.',
+  );
+});
+
+test('a field error shown after the submit click is a validation result', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  f.db.reserve(f.id, run.id, item.id);
+  let clicked = false;
+  const page = {
+    url: item.url,
+    text: 'Job Application\nCountry',
+    fillFields: [{fieldId: 'f1'}],
+    clickTargets: [{targetId: 'e1', label: 'Submit application'}],
+  };
+  const browser = {
+    currentUrl: async () => item.url,
+    call: async (_id, name) => {
+      if (name === 'browser_click') clicked = true;
+      if (name === 'browser_inspect_form')
+        return {
+          url: item.url,
+          fields: [],
+          missingRequired: clicked
+            ? [{label: 'Country', type: 'combobox', validationMessage: 'Select a country'}]
+            : [],
+        };
+      return {
+        jevPage: page,
+        content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+        action: {executed: true},
+      };
+    },
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser,
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  const result = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  assert.equal(result.submission.outcome, 'validation');
+  assert.equal(result.submission.quote, 'Country: Select a country');
+  assert.match(result.submission.guidance, /Fix only that field/);
+});

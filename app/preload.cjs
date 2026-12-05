@@ -167,6 +167,8 @@ contextBridge.exposeInMainWorld('jobloop', {
     invoke('terminal-resize', id, rows, cols, worker, session),
   answer: (candidate, id, text) => invoke('answer', candidate, id, text),
   openLink: (url) => invoke('open-link', url),
+  starPromptStatus: () => invoke('star-prompt-status'),
+  starPromptAnswer: (choice) => invoke('star-prompt-answer', choice),
   refocusWindow: () => invoke('refocus-window'),
   onChange: (callback) => subscribe('changed', callback),
   onAgentEvent: (callback) => subscribe('agent-event', callback),

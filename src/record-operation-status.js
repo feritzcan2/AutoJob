@@ -25,6 +25,17 @@ const blockerLabels = {
   site_problem: 'Site problem',
   technical: 'Technical error',
 };
+const stateLabels = {
+  blocked: 'Operation blocked',
+  failed: 'Operation failed',
+  interrupted: 'Operation interrupted',
+  cancelled: 'Operation cancelled',
+};
+// Every label a stopped operation can carry, in filter-chip order.
+export const stoppedOperationLabels = [
+  ...Object.values(blockerLabels),
+  ...Object.values(stateLabels),
+];
 // A cover letter being written is agent work, not an answer the user owes.
 const writingCoverLetter = (record) => record.recordAction?.question?.coverLetter === 'writing';
 export function recordOperationStatus(record) {
@@ -118,12 +129,7 @@ export function recordOperationStatus(record) {
     const label =
       ((lastTask.state === 'blocked' || record.status === 'uncertain') &&
         blockerLabels[lastTask.blocker?.category]) ||
-      {
-        blocked: 'Operation blocked',
-        failed: 'Operation failed',
-        interrupted: 'Operation interrupted',
-        cancelled: 'Operation cancelled',
-      }[lastTask.state];
+      stateLabels[lastTask.state];
     if (label)
       return {id: 'stopped', label, tone: 'blocked', detail: lastTask.summary, active: false};
   }

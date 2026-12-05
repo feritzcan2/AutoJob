@@ -121,6 +121,20 @@ test('verified record completion closes its exact form tab, preserving other tas
   assert.ok(f.browser.tabs.has('other-run'));
 });
 
+test('a verification check keeps an unfinished record tab but not a completed record tab', async () => {
+  const f = jevFixture();
+  f.add('check');
+  f.browser.tabs.get('check').verification = {state: 'required', formFirst: true};
+  assert.deepEqual(
+    await f.browser.closeFinishedAutomationRunTabs(['finished'], 'workspace', {keepForms: true}),
+    {closed: [], retained: ['check']},
+  );
+  assert.deepEqual(
+    await f.browser.closeFinishedAutomationRunTabs(['finished'], 'workspace', {keepForms: false}),
+    {closed: ['check'], retained: []},
+  );
+});
+
 test('access reset closes retained source tabs including solved challenges, preserving personal, record and newer-run tabs', async () => {
   const f = jevFixture(),
     source = 'https://source.test/';

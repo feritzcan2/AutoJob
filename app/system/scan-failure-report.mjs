@@ -83,6 +83,8 @@ export function scanFailureEvent(run, {release, environment, installId = null}) 
     logger: 'jobloop.scan',
     release,
     environment,
+    // The anonymous install ID, so Sentry counts affected users.
+    ...(installId ? {user: {id: installId}} : {}),
     // A run the app ended without a stop reason fails the same way on every
     // site, so those failures group across sites.
     message: {

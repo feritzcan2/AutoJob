@@ -17,6 +17,7 @@ import {findOperation, operationFor} from '../../templates/contract.mjs';
 import {randomUUID, createHash} from 'node:crypto';
 import {boundedText, webUrl} from '../../templates/catalog.mjs';
 import {sameSite} from '../../browser/site-access.mjs';
+import {submissionUnsent, releasedReservation} from '../../records/submission.mjs';
 import {recordUrlKey} from '../../records/identity.mjs';
 import {keepListingDescription} from '../../records/description.mjs';
 import {keepListingContacts} from '../contacts.mjs';
@@ -469,10 +470,18 @@ export const recordMethods = {
   // user already applied, so the record is complete without a new submission.
   closeRecord(id, runId, itemId, {status = 'closed', evidence, url}, page) {
     return this.store.workspaces.tasks.atomic(() => {
-      const run = this.activeRun(id, runId),
+      let run = this.activeRun(id, runId),
         item = this.result(id, itemId);
       if (run.recordOperation !== 'execute' || run.recordId !== item.id)
         throw Error(`${status} is only allowed in the execute task of the assigned record.`);
+      // A reservation whose click only handed the application to another site
+      // sent nothing: that site may say the listing is gone.
+      const unsent =
+        item.status === 'executing' && run.actionId === item.id && submissionUnsent(run);
+      if (unsent) {
+        item = releasedReservation(item);
+        run = {...run, actionId: null};
+      }
       // An uncertain outcome from an earlier run is being sent again; the page
       // may now say the user already applied.
       if (
@@ -512,6 +521,7 @@ export const recordMethods = {
         throw Error(
           `The quote is not in the current page text. Send only the page text that says ${status === 'applied' ? 'you already applied' : 'the listing is gone'}, copied word for word, or put each copied page part in double quotes.`,
         );
+      if (unsent) this.putRun(run);
       if (status === 'applied')
         return this.putResult({
           ...item,
@@ -608,6 +618,8 @@ export const recordMethods = {
       {
         ...item,
         status: 'executing',
+        // The status a reservation that sent nothing returns the record to.
+        reservedFrom: item.status,
         attemptedAt: this.now(),
         attemptRunId: runId,
         approvedDigest: null,
@@ -646,6 +658,12 @@ export const recordMethods = {
       throw Error('No reserved action was found for this record');
     if (item.status === 'executing' && run.actionId !== item.id)
       throw Error('The action does not belong to this run');
+    if (status === 'uncertain' && item.status === 'executing' && submissionUnsent(run))
+      throw Error(
+        run.submission?.outcome === 'validation'
+          ? 'Nothing was sent: the last submit click only brought a field error and the form is still open. Fix that field and click submit once more, or ask the missing answer with ask_workspace_question and finish blocked; the app keeps the record unsent.'
+          : `Nothing was sent: your click after the reservation only opened ${new URL(run.handoff.url).host}, another site, and no final submit followed there. Continue the application on that site and click its final submit once. If it says the listing is no longer available, call record_automation_outcome with status=closed and that exact sentence as evidence.`,
+      );
     if (run.recordId && run.recordId !== itemId)
       throw Error('The record does not belong to this task');
     const proofUrl = webUrl(url);

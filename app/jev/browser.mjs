@@ -13,6 +13,7 @@ import {
   uploadDetails,
   validateUploadPurpose,
   isUploadTrigger,
+  associatedFileInput,
   receivedName,
   uploadFile,
   selectedFileMatches,
@@ -367,6 +368,8 @@ export class JevBrowser {
       (!state.automationTabKey || this.automationTabs.get(slot.id) === state.automationTabKey)
     )
       return;
+    // What made no progress for the previous run is not this run's history.
+    if (this.automationRuns.get(slot.id) !== owner) slot.noProgress = null;
     this.automationRuns.set(slot.id, owner);
     if (state.automationTabKey) this.automationTabs.set(slot.id, state.automationTabKey);
     this.automationWorkspaces.set(slot.id, state.automationWorkspaceId);
@@ -514,7 +517,9 @@ export class JevBrowser {
             ? null
             : pending.has(slot.id)
               ? 'pending_question'
-              : slot.verification
+              : // A verification check only matters while the work still needs the
+                // page; a completed or closed record's tab closes with it.
+                slot.verification && keepForms
                 ? 'verification'
                 : this.leftObservedPage(slot)
                   ? 'left_page'
@@ -678,10 +683,32 @@ export class JevBrowser {
           'The limit of two attempts or 60 seconds for the same file/button was reached. Report the actual technical blocker.',
       };
     const target = takeClickTarget(slot, args.uploadId, owner);
+    // The button's own file input, hidden or created by the click, takes the
+    // file directly; a file chooser event does not reach every connection.
+    const fileInput = async () =>
+      (
+        await slot.page.evaluateHandle(associatedFileInput, target.action.node).catch(() => null)
+      )?.asElement() ?? null;
+    const giveToInput = async (input) => {
+      await input.setInputFiles(await uploadFile(file, name), {timeout: 10000});
+      return {
+        ...(await this.observe(slot)),
+        status: 'ready',
+        executed: true,
+        uploadedFileName: name,
+        message: `The file was given to the file field of this upload button as "${name}". Check that the file name or upload status appears on the page.`,
+      };
+    };
+    const own = await fileInput();
+    if (own) return giveToInput(own);
     const chooser = slot.page.waitForEvent('filechooser', {timeout: 8000}).catch(() => null);
     const clicked = await this.execute(slot, target);
+    // A click that was never sent opened nothing; its own status says why.
+    if (clicked.executed === false) return clicked;
     const opened = await chooser;
-    if (!opened)
+    if (!opened) {
+      const created = await fileInput();
+      if (created) return giveToInput(created);
       return {
         ...clicked,
         status: 'no_progress',
@@ -689,6 +716,7 @@ export class JevBrowser {
         message:
           'The button did not open a file chooser. If a menu or option opened, use browser_upload_document with the targetId of its upload option; otherwise report the actual technical blocker.',
       };
+    }
     await opened.setFiles(await uploadFile(file, name), {timeout: 10000});
     return {
       ...(await this.observe(slot)),
@@ -707,12 +735,16 @@ export class JevBrowser {
       const child = [...this.tabs.values()].find(
         (t) => !before.has(t.id) && t.openerId === slot.id && !t.page.isClosed(),
       );
-      if (child)
+      if (child) {
+        // Opening a tab is progress even though this page stayed the same; a
+        // later run may click the same control again.
+        slot.noProgress = null;
         return {
           ...value,
           openedTab: {tabId: child.id, url: child.page.url()},
           message: 'This click opened a new tab; use that tab to continue.',
         };
+      }
       if (value?.status !== 'uncertain' && value?.status !== 'no_progress') return value;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }

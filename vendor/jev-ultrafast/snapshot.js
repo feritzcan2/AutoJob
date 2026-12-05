@@ -16,6 +16,20 @@
     for(const host of root.querySelectorAll('*'))if(host.shadowRoot)found.push(...queryAll(host.shadowRoot,selector));
     return found;
   };
+  // An ARIA id reference may point into another (open) shadow root than the
+  // referencing element's. The root list is kept for one synchronous read.
+  let shadowRoots=null;
+  const allRoots=()=>{
+    if(!shadowRoots){shadowRoots=[document,...queryAll(document,'*').filter(n=>n.shadowRoot).map(n=>n.shadowRoot)];queueMicrotask(()=>shadowRoots=null);}
+    return shadowRoots;
+  };
+  const byId=(e,id)=>{
+    if(!id)return null;
+    const own=e.getRootNode().getElementById?.(id)||document.getElementById(id);
+    if(own)return own;
+    for(const r of allRoots()){const n=r.getElementById(id);if(n)return n;}
+    return null;
+  };
   const hitAt=(x,y)=>{
     let hit=document.elementFromPoint(x,y);
     while(hit?.shadowRoot){const next=hit.shadowRoot.elementFromPoint(x,y);if(!next||next===hit)break;hit=next;}
@@ -207,7 +221,7 @@
   const fixedLayer=n=>getComputedStyle(n).position==='fixed';
   const ownedPopup=d=>!d.matches('[aria-modal="true"]')&&queryAll(document,'[aria-controls],[aria-owns]').some(c=>!contains(d,c)&&
     [...(c.getAttribute('aria-controls')||'').split(/\s+/),...(c.getAttribute('aria-owns')||'').split(/\s+/)]
-      .some(id=>{const t=id&&(c.getRootNode().getElementById?.(id)||document.getElementById(id));return !!t&&contains(d,t);}));
+      .some(id=>{const t=byId(c,id);return !!t&&contains(d,t);}));
   const overlay=e=>{
     if(e.tagName==='DIALOG'&&!e.open)return false;
     if(e.matches('dialog:modal'))return true;
@@ -281,14 +295,23 @@
         if(item.matches('a[href],input,select,textarea,button:not([type="button"])')||item.querySelector('a[href],button,input,select,textarea'))continue;
         const label=(item.innerText||'').replace(/\s+/g,' ').trim();
         if(!label||label.length>500||!visible(item)||item.closest('[aria-disabled="true"],[inert]')||item.matches(':disabled'))continue;
-        options.push({node:identity(item),label,selected:item.getAttribute('aria-selected')==='true'||[...item.classList].some(c=>c.endsWith('__option--is-selected'))});
+        options.push({node:identity(item),label,selected:item.getAttribute('aria-selected')==='true'||item.getAttribute('aria-checked')==='true'||[...item.classList].some(c=>c.endsWith('__option--is-selected'))});
       }
     }
     return options;
   };
   const idList=(e,key)=>(e.getAttribute(key)||'').split(/\s+/).filter(Boolean);
-  const byId=(e,id)=>e.getRootNode().getElementById?.(id)||document.getElementById(id);
   const deepActive=()=>{let a=document.activeElement;while(a?.shadowRoot?.activeElement)a=a.shadowRoot.activeElement;return a;};
+  // A live region that announces a count of suggestions while this field has
+  // focus: the site shows suggestions, even when none can be read yet.
+  cache.announced=e=>{
+    if(!e||deepActive()!==e)return '';
+    for(const n of queryAll(document,'[aria-live]:not([aria-live="off"]),[role="status"],[role="log"]')){
+      const text=(n.textContent||'').replace(/\s+/g,' ').trim();
+      if(text.length<200&&/[1-9]/.test(text)&&/suggest|result|option|match|item|vorschl|ergebnis|treffer|résultat|sugerencia|risultat|öneri|sonuç|seçenek/i.test(text))return text;
+    }
+    return '';
+  };
   // The popup of a dropdown trigger, by ARIA only: aria-controls/owns, a list
   // labelled by the same label or by the trigger, or (while expanded) the one
   // list holding focus or the trigger's active descendant. Never page text.
@@ -305,16 +328,39 @@
     return focused.length===1?focused:[];
   };
   // Visible caption of a trigger: its own text, without popups or placeholders.
+  const placeholderPart=n=>/placeholder/i.test(n.className?.baseVal??n.className??'');
   const caption=e=>{
     const parts=[];
     const walk=n=>{for(const c of n.childNodes){
       if(c.nodeType===3)parts.push(c.textContent);
-      else if(c.nodeType===1&&visible(c)&&!c.matches('[role="listbox"],[role="tree"],[role="option"],[role="treeitem"]'))walk(c);
+      else if(c.nodeType===1&&visible(c)&&!placeholderPart(c)&&!c.matches('[role="listbox"],[role="tree"],[role="option"],[role="treeitem"]'))walk(c);
     }};
     walk(e);
     const text=parts.join(' ').replace(/\s+/g,' ').trim();
     const placeholders=[e,...e.querySelectorAll('[data-placeholder],[aria-placeholder],[placeholder]')].flatMap(n=>[n.getAttribute('aria-placeholder'),n.getAttribute('data-placeholder'),n.getAttribute('placeholder')]);
     return placeholders.includes(text)?'':text;
+  };
+  // The value a custom dropdown keeps for its form: the one hidden input or
+  // select in the trigger's own small field box (no other trigger or visible
+  // field). Null when no such store exists or it is ambiguous.
+  const storedValue=(e,lists)=>{
+    for(let p=parent(e),depth=0;p&&depth<3;p=parent(p),depth++){
+      if(p.matches('form,body,dialog,[role="dialog"],fieldset,[role="group"],[role="radiogroup"]'))break;
+      if(queryAll(p,'[role="combobox"],[aria-haspopup]').some(n=>n!==e&&cache.popupTrigger(n)))break;
+      const fields=queryAll(p,'input,select,textarea').filter(n=>!['button','submit','reset','image','checkbox','radio','file'].includes(n.type)&&!lists.some(l=>contains(l,n)));
+      if(fields.some(n=>n.type!=='hidden'&&visible(n)))break;
+      const stores=fields.filter(n=>n.type==='hidden'||!visible(n));
+      if(stores.length>1)break;
+      if(stores.length)return stores[0].value??'';
+    }
+    return null;
+  };
+  // A chosen value drawn as an option-like item (a pill) in the field's own
+  // box: in normal flow, and on or above the input's row unless the field says
+  // its popup is closed. Suggestions are a positioned popup or lie below it.
+  const pill=(item,e,box)=>{
+    for(let p=item;p&&p!==box;p=parent(p))if(['absolute','fixed'].includes(getComputedStyle(p).position))return false;
+    return e.getAttribute('aria-expanded')==='false'||item.getBoundingClientRect().top<e.getBoundingClientRect().bottom-1;
   };
   cache.autocomplete=e=>{
     if(cache.popupTrigger(e)){
@@ -325,7 +371,11 @@
       const active=deepActive(),near=l=>{for(let p=l,d=0;p&&d<6;p=p.parentElement,d++)if(p.contains(active))return p.querySelectorAll('input').length===1;return false;};
       const search=queryAll(document,'input[aria-controls]').find(n=>visible(n)&&lists.some(l=>l.id&&idList(n,'aria-controls').includes(l.id)))||
         (active?.tagName==='INPUT'&&['text','search'].includes(active.type)&&visible(active)&&lists.some(near)?active:null);
-      return {association:'popup',editable:false,searchable:true,search:search?identity(search):null,value:caption(e),selectedLabels:[],
+      // The choice is an option the popup marks selected, else the caption,
+      // unless the field's hidden store says nothing is chosen.
+      const shown=caption(e),marked=options.filter(o=>o.selected).map(o=>o.label);
+      const selectedLabels=marked.length?marked:shown&&storedValue(e,lists)!==''?[shown]:[];
+      return {association:'popup',editable:false,searchable:true,search:search?identity(search):null,value:shown,selectedLabels,
         expanded:e.getAttribute('aria-expanded')==='true'||lists.some(visible),options};
     }
     const pick=cache.buttonList(e);
@@ -334,7 +384,7 @@
       const expanded=visible(pick.list)&&pick.list.getBoundingClientRect().height>1&&pick.list.parentElement.getBoundingClientRect().height>1;
       return {association:'shadow-button-list',editable:false,value:pick.caption,selectedLabels:[],
         expanded,options:expanded?pick.items.filter(visible).map(item=>({
-          node:identity(item),label:item.textContent.replace(/\s+/g,' ').trim(),selected:item.getAttribute('aria-selected')==='true'
+          node:identity(item),label:item.textContent.replace(/\s+/g,' ').trim(),selected:item.getAttribute('aria-selected')==='true'||item.getAttribute('aria-checked')==='true'
         })):[]};
     }
 
@@ -342,18 +392,26 @@
     const selectOnly=e?.readOnly&&e.getAttribute('role')==='combobox';
     if(!e?.isConnected||e.tagName!=='INPUT'||!['text','search'].includes(e.type)||e.readOnly&&!selectOnly||e.matches(':disabled')||e.closest('[aria-disabled="true"],[inert]'))return null;
     const ids=(e.getAttribute('aria-controls')||e.getAttribute('aria-owns')||'').split(/\s+/).filter(Boolean);
-    let lists=ids.map(id=>e.getRootNode().getElementById?.(id)||document.getElementById(id)).filter(Boolean),association=ids.length?'aria':null;
+    let lists=ids.map(id=>byId(e,id)).filter(Boolean),association=ids.length?'aria':null,box=null;
     if(!ids.length){
       for(let p=parent(e),depth=0;p&&contains(root,p)&&depth<5;p=parent(p),depth++){
         if(p.matches('form,body,dialog,[role="dialog"]'))break;
-        if([...p.querySelectorAll('input:not([type="hidden"]),textarea,select')].filter(n=>!n.closest('[aria-hidden="true"]')).length!==1)break;
-        const found=[...p.querySelectorAll('[role="listbox"],.dropdown-container,.autocomplete-results,.suggestions,[role="menu"]')];
-        if(found.length){lists=found;association='field';break;}
+        if(queryAll(p,'input:not([type="hidden"]),textarea,select').filter(n=>!closest(n,'[aria-hidden="true"]')).length!==1)break;
+        const found=queryAll(p,'[role="listbox"],.dropdown-container,.autocomplete-results,.suggestions,[role="menu"]');
+        if(found.length){lists=found;association='field';box=p;break;}
       }
     }
+    // While open, the active descendant names the popup even when no other
+    // reference does.
+    const descendant=byId(e,e.getAttribute('aria-activedescendant')),activeList=descendant&&closest(descendant,'[role="listbox"],[role="tree"],[role="grid"],[role="menu"]');
+    if(activeList&&!contains(activeList,e)&&!lists.some(l=>contains(l,activeList)||contains(activeList,l))){lists.push(activeList);association??='aria';}
     if(!lists.length&&e.getAttribute('role')!=='combobox'&&!e.hasAttribute('aria-autocomplete'))return null;
-    const options=listOptions(lists);
-    return {association,options,expanded:e.getAttribute('aria-expanded')==='true'||lists.some(visible),selectedLabels:cache.combo(e)?.values??[],
+    let options=listOptions(lists);
+    // Items found in the field's own box may be its chosen values, not suggestions.
+    const chosen=box?options.filter(o=>!(activeList&&contains(activeList,cache.nodes.get(o.node)))&&pill(cache.nodes.get(o.node),e,box)):[];
+    options=options.filter(o=>!chosen.includes(o));
+    return {association,options,expanded:e.getAttribute('aria-expanded')==='true'||lists.some(visible),
+      selectedLabels:[...new Set([...(cache.combo(e)?.values??[]),...chosen.map(o=>o.label)])],
       ...(selectOnly?{editable:false,searchable:false}:{})};
   };
   const suggestionOwners=new Map();
@@ -369,7 +427,7 @@
   const openTrigger=e=>e.getAttribute('aria-expanded')==='true' &&
     e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) && !closest(e,'[inert]') &&
     (e.getAttribute('aria-controls')||e.getAttribute('aria-owns')||'').split(/\s+/)
-      .some(id=>{const p=id&&(e.getRootNode().getElementById?.(id)||document.getElementById(id));return !!p&&visible(p);});
+      .some(id=>{const p=byId(e,id);return !!p&&visible(p);});
   cache.controlGuard=e=>{
     if (!e?.isConnected || !safe(e) || (!visible(e)&&!cache.scrollTarget(e)&&!operableSelect(e)&&!openTrigger(e))) return null;
     return [performance.timeOrigin,location.href,identity(e),e.tagName,e.type,role(e),choiceLabel(e,cache.choice(e)),

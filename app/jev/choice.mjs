@@ -47,7 +47,7 @@ export async function selectChoice(slot, args, owner, reader) {
       status: 'unsupported',
       executed: false,
       message:
-        'This control is not a radio/checkbox option. For a dropdown or combobox, read the options with browser_interact options, then use select or autocomplete. For buttons, use the clickTargets targetId.',
+        'This control is not a radio/checkbox option. For a dropdown or combobox, read the options with browser_interact options, then use select or autocomplete. For a button or link (a page number, Next, Apply), use its clickTargets targetId; when it has only a controlId, call browser_interact reveal with that controlId first, then click the targetId the fresh observation lists for it.',
     };
   const key = choiceKey(saved.node),
     before = progressKey(current);

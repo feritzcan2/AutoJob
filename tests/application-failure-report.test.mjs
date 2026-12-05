@@ -92,6 +92,7 @@ test('the event names the applicant system and step but not the employer or the 
       install_id: 'install-1',
     },
   );
+  assert.deepEqual(event.user, {id: 'install-1'});
   assert.equal(event.extra.summary, '');
   assert.equal(event.extra.reason, 'The "…" form Next button at jobs.example.test/… did nothing.');
   assert.equal(event.extra.durationMs, 60000);

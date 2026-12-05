@@ -70,6 +70,8 @@ export function applicationFailureEvent(run, {release, environment, installId = 
     logger: 'jobloop.application',
     release,
     environment,
+    // The anonymous install ID, so Sentry counts affected users.
+    ...(installId ? {user: {id: installId}} : {}),
     message: {formatted: `application ${run.status} (${category}) ${form}: ${code}`},
     fingerprint: ['jobloop-application', run.status, category, form, code],
     tags: {

@@ -8,6 +8,7 @@ import {
   recordNeedsAnswer,
   recordProblem,
   recordWaitsOnUser,
+  stoppedOperationLabels,
 } from './record-operation-status.js';
 import {recordTabs} from './workspace-tabs.js';
 import {scoreBreakdown, ruleSummary} from './score-breakdown.js';
@@ -818,11 +819,15 @@ export function automationResultsTable(
             ? r.trial
             : value === 'starred'
               ? r.starred
-              : value === 'eliminated' || value === 'held'
+              : value.startsWith('stopped:')
                 ? !r.trial &&
-                  ['found', 'prepared'].includes(r.status) &&
-                  decidingRule(r.assessment)?.kind === value
-                : !r.trial && recordState(r, data.definition).id === value);
+                  recordOperationStatus(r)?.id === 'stopped' &&
+                  recordOperationStatus(r).label === value.slice(8)
+                : value === 'eliminated' || value === 'held'
+                  ? !r.trial &&
+                    ['found', 'prepared'].includes(r.status) &&
+                    decidingRule(r.assessment)?.kind === value
+                  : !r.trial && recordState(r, data.definition).id === value);
     if (!filterChips.has(filterValue)) filterValue = 'all';
     for (const [value, chip] of filterChips) {
       const count = data.results.filter((r) => matchesFilter(r, value)).length,
@@ -2118,6 +2123,7 @@ export function automationResultsTable(
         ...(data.definition?.records.states ?? []).map((s) => [s.label, s.id]),
         ['Eliminated', 'eliminated'],
         ['Waiting for my decision', 'held'],
+        ...stoppedOperationLabels.map((label) => [label, `stopped:${label}`]),
         ['★ Starred', 'starred'],
         ['Trial samples', 'trial'],
       ];

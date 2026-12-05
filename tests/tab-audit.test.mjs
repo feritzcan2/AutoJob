@@ -142,3 +142,15 @@ test('stopped applications nothing picks up close their tabs after the grace tim
     ['a'],
   );
 });
+
+test('a verification check stops holding a tab once its record is completed', () => {
+  const runs = {done: {id: 'done', status: 'completed', recordId: 'x', finishedAt: Date.now()}};
+  const checked = tab({runId: 'done', verification: true});
+  assert.equal(
+    judgeTab(checked, lookup(runs, {x: {status: 'completed'}})).reason,
+    'record_completed',
+  );
+  assert.equal(judgeTab(checked, lookup(runs, {x: {status: 'found'}})).reason, 'verification');
+  assert.deepEqual(closableRecordIds([checked], lookup(runs, {x: {status: 'completed'}})), ['x']);
+  assert.deepEqual(closableRecordIds([checked], lookup(runs, {x: {status: 'found'}})), []);
+});

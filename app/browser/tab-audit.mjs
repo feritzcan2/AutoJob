@@ -29,12 +29,13 @@ export function judgeTab(tab, lookup) {
   if (!run) return verdict('leak', 'run_missing');
   if (run.status === 'running') return verdict('keep', 'run_running');
   if (lookup.waiting(run.id, tab.tabId)) return verdict('keep', 'question');
-  if (tab.verification) return verdict('keep', 'verification');
   const recordId = tab.recordId ?? run.recordId;
-  if (recordId) {
-    const record = lookup.record(recordId);
-    if (!record) return verdict('leak', 'record_missing');
-    if (FINAL_RECORD.includes(record.status)) return verdict('leak', `record_${record.status}`);
+  const record = recordId ? lookup.record(recordId) : null;
+  if (recordId && !record) return verdict('leak', 'record_missing');
+  if (record && FINAL_RECORD.includes(record.status))
+    return verdict('leak', `record_${record.status}`);
+  if (tab.verification) return verdict('keep', 'verification');
+  if (record) {
     if (FORM_WAITING.includes(record.status)) return verdict('keep', `record_${record.status}`);
     if (lookup.openTask(run)) return verdict('keep', 'record_task_open');
     return verdict(
@@ -60,7 +61,7 @@ export const STALE_RECORD_TAB_MS = 3 * 3600000;
 // Records whose tabs can close: their work ended for good (skipped, marked
 // applied, deleted), or it stopped and nothing has picked it up since
 // STALE_RECORD_TAB_MS. A record any of whose tabs a running run, a question or
-// a verification check still holds keeps all of them.
+// a verification check of an unfinished record still holds keeps all of them.
 export function closableRecordIds(tabs, lookup, now = Date.now()) {
   const closable = new Set(),
     held = new Set();
@@ -69,16 +70,18 @@ export function closableRecordIds(tabs, lookup, now = Date.now()) {
     const run = tab.runId ? lookup.run(tab.runId) : null,
       recordId = tab.recordId ?? run?.recordId;
     if (!recordId) continue;
+    const record = lookup.record(recordId),
+      final = !record || FINAL_RECORD.includes(record.status);
+    // A verification check holds the tab only while the record still has work.
     if (
       run?.status === 'running' ||
       (run && lookup.waiting(run.id, tab.tabId)) ||
-      tab.verification
+      (tab.verification && !final)
     ) {
       held.add(recordId);
       continue;
     }
-    const record = lookup.record(recordId);
-    if (!record || FINAL_RECORD.includes(record.status)) closable.add(recordId);
+    if (final) closable.add(recordId);
     else if (
       run &&
       !FORM_WAITING.includes(record.status) &&
