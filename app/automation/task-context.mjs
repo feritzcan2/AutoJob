@@ -21,9 +21,20 @@ const pick = (value, keys) =>
   );
 // Setup proposes starting sources by address, country and remote work; the store copies a
 // source's recipe and instructions when one is added, so the agent never
-// needs them (a template may list dozens of country boards).
+// needs them (a template may list dozens of country boards). Record operation
+// instructions reach each run as assignedOperation, so setup gets the rest.
 const templateContext = (definition) => ({
   ...definition,
+  ...(definition.recordOperations
+    ? {
+        recordOperations: Object.fromEntries(
+          Object.entries(definition.recordOperations).map(([key, {instructions, ...op}]) => [
+            key,
+            op,
+          ]),
+        ),
+      }
+    : {}),
   ...(definition.defaultSources
     ? {
         defaultSources: definition.defaultSources.map((s) =>
@@ -448,7 +459,11 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
     assignedSource,
     assignedRecord,
     ...(batch ? {assignedRecords} : {}),
-    assignedOperation: operation,
+    // A direct execute repeats its instructions as recordAuthorization.rule; send them once.
+    assignedOperation:
+      active.recordOperation === 'execute' && operation?.instructions === directRecordInstructions
+        ? {...operation, instructions: 'Same as recordAuthorization.rule.'}
+        : operation,
     ...(active.request?.changes
       ? {
           requestedChanges: {
@@ -531,6 +546,9 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
             .slice(0, 3)
             .map((r) => pick(r, ['url', 'title', 'status']))
         : [],
+    // Before the template, so the user's request stays on the first context page.
+    questions,
+    messages,
     template: interview
       ? templateContext(definition)
       : {
@@ -538,8 +556,6 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
           recordOperations: active.recordOperation ? {[active.recordOperation]: operation} : {},
           workflow: operation ? [operation.id] : [],
         },
-    questions,
-    messages,
     results,
     ...(conversation
       ? {

@@ -125,6 +125,7 @@ test('run and trial contexts exclude raw setup messages but preserve the saved p
         template: (id) => db.template(id),
         messages: (id) => db.messages(id),
         activeRun: () => run,
+        now: () => db.now(),
         runs: () => [],
         results: () => [],
         jevTasks: {list: () => []},
