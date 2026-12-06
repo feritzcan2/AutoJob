@@ -6,6 +6,8 @@ import {AutomationStore} from '../app/automation/store.mjs';
 import {WebTasks} from '../app/automation/web-template.mjs';
 import {automationWorkflow} from '../app/automation/worker.mjs';
 import {LOGGED_IN_FIELD} from '../app/automation/login-question.mjs';
+import {uncertainSubmissionBlocker} from '../app/automation/finish.mjs';
+import {BLOCKER_REASON_MAX} from '../app/records/blockers.mjs';
 import {OUTCOME_FIELD, CAPTCHA_SOLVED_FIELD} from '../app/automation/question-forms.mjs';
 import {directRecordInstructions} from '../app/records/operation-definitions.mjs';
 import {automationTaskContext} from '../app/automation/task-context.mjs';
@@ -2258,7 +2260,7 @@ ${JSON.stringify(page)}`,
   );
 });
 
-test('a code sent by email after the submit click is reported as a technical error', async (t) => {
+test('a code sent by email after the submit click keeps the record uncertain and asks the user for the code', async (t) => {
   const f = fixture(t);
   const item = await f.prepare();
   await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
@@ -2301,7 +2303,15 @@ test('a code sent by email after the submit click is reported as a technical err
       userAction: 'Enter the code on the open tab',
     },
   });
-  await assertTechnicalStop(f, item, run);
+  const {recordOperationStatus, recordWaitsOnUser} =
+    await import('../src/record-operation-status.js');
+  await f.runtime.finish(f.id, 'blocked', 'Stopped', run.workerId);
+  await settle();
+  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
+  assert.equal(row.status, 'uncertain');
+  assert.equal(row.recordAction.lastTask.blocker.category, 'needs_code');
+  assert.equal(recordOperationStatus(row).label, 'Code needed');
+  assert.ok(recordWaitsOnUser(row));
 });
 
 test('a blocked application needs a short blocker, which the record card shows instead of the summary', async (t) => {
@@ -2737,6 +2747,87 @@ test('an execute run completes a record whose page says the user already applied
         {url: item2.url, text: applied},
       ),
     /uncertain/,
+  );
+});
+
+test('a confirmation for a send the run did not reserve is recorded as applied from the page', async (t) => {
+  const thanks = 'Thank You For Your Application. A member of our team will be in touch soon.';
+  const setup = async (status) => {
+    const f = fixture(t);
+    const item = await f.prepare();
+    if (status) f.db.putResult({...f.db.result(f.id, item.id), status, attemptRunId: 'earlier'});
+    await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+    await settle();
+    const run = f.launches.at(-1);
+    const browser = {
+      currentUrl: async () => item.url,
+      call: async () => ({
+        content: [
+          {
+            type: 'text',
+            text: `Page URL: ${item.url}\n${JSON.stringify({url: item.url, text: 'Careers\n' + thanks})}`,
+          },
+        ],
+      }),
+    };
+    const flow = automationWorkflow({
+      db: f.db,
+      run,
+      signal: {aborted: false},
+      browser,
+      report: (...args) => f.runtime.report(...args),
+    });
+    await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+    return {f, item, run, flow};
+  };
+  // The user's own submit on the open tab, and an earlier run left unconfirmed.
+  for (const status of [null, 'uncertain']) {
+    const {f, item, run, flow} = await setup(status);
+    const saved = await flow.call(f.id, run.id, 'record_automation_outcome', {
+      status: 'completed',
+      evidence: thanks,
+    });
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.alreadyApplied.evidence, thanks);
+    assert.equal(f.db.result(f.id, item.id).status, 'completed');
+  }
+  // Without confirmation wording, nothing reserved still counts as not sent.
+  const {f, item, run, flow} = await setup(null);
+  await assert.rejects(
+    flow.call(f.id, run.id, 'record_automation_outcome', {
+      status: 'completed',
+      evidence: 'Careers',
+    }),
+    /No submission was reserved/,
+  );
+  assert.equal(f.db.result(f.id, item.id).status, 'prepared');
+});
+
+test('an unconfirmed send keeps the reason only the user can act on and quotes the site error', () => {
+  const code = {
+    category: 'needs_code',
+    reason: 'The site sent a security code to your email.',
+    userAction: 'Enter the code on the open tab',
+  };
+  assert.deepEqual(uncertainSubmissionBlocker(code, {outcome: 'unknown'}), code);
+  const quote =
+    'Error submitting application: There was a problem establishing a connection with our servers. Perhaps this email has already been entered.';
+  const quoted = uncertainSubmissionBlocker(
+    {category: 'technical', reason: 'x', userAction: 'y'},
+    {outcome: 'error', quote},
+  );
+  assert.equal(quoted.category, 'site_problem');
+  assert.ok(quoted.reason.length <= BLOCKER_REASON_MAX);
+  assert.match(
+    quoted.reason,
+    /^The site showed an error after the submit click: "Error submitting/,
+  );
+  // A CAPTCHA after the click is not a step that resumes the task.
+  const captcha = {category: 'verification', reason: 'A CAPTCHA appeared.', userAction: 'Solve it'};
+  assert.equal(uncertainSubmissionBlocker(captcha, {outcome: 'unknown'}).category, 'technical');
+  assert.equal(
+    uncertainSubmissionBlocker({category: 'technical', reason: 'x', userAction: 'y'}, null).reason,
+    'The submission result could not be confirmed.',
   );
 });
 

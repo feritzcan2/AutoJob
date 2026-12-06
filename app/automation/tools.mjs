@@ -73,7 +73,7 @@ export const automationTools = [
     {
       source: {type: 'string', enum: ['documents', 'facts', 'preferences']},
       offset: {type: 'integer', minimum: 0},
-      limit: {type: 'integer', minimum: 1, maximum: 6000},
+      limit: {type: 'integer', minimum: 1, maximum: 20000},
     },
     ['source'],
   ),
@@ -84,7 +84,7 @@ export const automationTools = [
   ...jevTaskTools,
   tool(
     'ask_workspace_question',
-    'Ask the user a typed form (text, boolean, select, multiselect, date, number) for required facts, decisions or documents. Reuse an unanswered question. For login/access questions first follow the real entry control and pass accessCheck with the latest snapshot.id and the visible requirement; a signup link or an earlier run is not evidence. The app refreshes the page before saving. A question grants no permission and sends nothing.',
+    'Ask the user a typed form (text, boolean, select, multiselect, date, number) for required facts, decisions or documents. Reuse an unanswered question. For login/access questions first follow the real entry control and pass accessCheck with the latest snapshot.id and the visible requirement; a signup link or an earlier run is not evidence. The app refreshes the page before saving. A question grants no permission and sends nothing. In a prepare or execute record task, send every missing field in this one call and give each field: formField (the form label or question as browser_inspect_form shows it), basis and reason (one sentence the user sees). basis: not_a_document_fact (a decision about this listing, a consent, preference, willingness or personal detail no CV states), not_in_documents (a fact a CV could state but the documents do not; list in searched the words you looked for) or unclear_in_documents (the documents touch it but do not answer it; quote is the exact document text). A choice on the form is asked as select or multiselect with the form options, or as boolean. The app searches the full documents for each field: a field they mention comes back as answerFromDocuments with the passages and is not asked; fill it from them. A yes/no decision other listings can raise too (such as applying despite a requirement) is a boolean not_a_document_fact; give it similarRule, one elimination rule in the profile format that a No saves when the user applies the answer to similar listings, for example "Accept if not stated: The role does not require German at C1 level or higher". When earlierAnswers give conflicting answers about the same fact, ask it once with replaces: the question of each conflicting answer, copied as earlierAnswers shows it; the new answer then replaces them for later tasks.',
     {
       text: str,
       recordId: str,

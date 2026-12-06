@@ -161,6 +161,15 @@ body:not(.automation-workspace) .automation-attention-banner {
   text-align: left;
   overflow-wrap: anywhere;
 }
+.automation-help-tabs button strong,
+.answer-card-tabs button strong {
+  display: block;
+}
+.automation-help-tabs button strong + span,
+.answer-card-tabs button strong + span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
 .automation-help-feedback {
   color: var(--warning);
   margin: 12px 0 0;

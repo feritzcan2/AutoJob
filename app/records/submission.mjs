@@ -25,6 +25,13 @@ const ACCOUNT =
 const VALIDATION =
   /\b(?:is required|required field|this field is required|please (?:fill|complete|enter|select|upload|provide)|pflichtfeld|bitte (?:ausfüllen|auswählen|eingeben)|zorunlu alan|lütfen (?:doldurun|seçin|girin))\b/i;
 
+// Evidence that says the site holds an application for this role: its
+// confirmation, or its refusal of a second one.
+export const confirmsApplication = (text) => {
+  const value = String(text ?? '');
+  return CONFIRMED.test(value) || ALREADY.test(value);
+};
+
 // "Submit application for Senior Software Engineer" is a button name; a
 // longer one is the text of a question (a radio group or option rendered as a
 // button), whatever words it contains.

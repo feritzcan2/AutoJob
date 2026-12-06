@@ -36,6 +36,11 @@
   font-size: 12.5px;
   line-height: 1.5;
 }
+.candidate-question-form fieldset p.question-field-reason {
+  font-size: 12px;
+  font-style: italic;
+  opacity: 0.85;
+}
 .candidate-question-form fieldset label {
   display: flex;
   align-items: center;

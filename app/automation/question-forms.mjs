@@ -1,4 +1,11 @@
+import {FIELD_BASES} from './document-check.mjs';
 const string = {type: 'string', minLength: 1, maxLength: 2000};
+const HARD_RULE_LINE = /^(?:accept|reject|hold) if not stated:\s*\S/i;
+// Answer key the question card adds next to the field values: the ids of the
+// decisions the user applies to similar listings. Field ids cannot contain "@".
+export const SIMILAR_KEY = '@sameForSimilar';
+// A decision the card offers to apply to similar listings.
+export const similarDecision = (f) => f.type === 'boolean' && f.basis === 'not_a_document_fact';
 export const questionFieldsSchema = {
   type: 'array',
   minItems: 1,
@@ -14,6 +21,18 @@ export const questionFieldsSchema = {
       required: {type: 'boolean'},
       help: string,
       options: {type: 'array', minItems: 2, maxItems: 20, items: {...string, maxLength: 200}},
+      // Record questions: why the user must answer this field (document-check.mjs).
+      basis: {type: 'string', enum: FIELD_BASES},
+      reason: {...string, maxLength: 300},
+      searched: {type: 'array', maxItems: 8, items: {...string, maxLength: 80}},
+      quote: {...string, maxLength: 500},
+      formField: {...string, maxLength: 500},
+      // A yes/no decision other listings can raise too: the elimination rule a
+      // No saves when the user applies it to similar listings.
+      similarRule: {...string, maxLength: 300},
+      // Earlier answers this field settles when they conflict: their question as
+      // earlierAnswers shows it. The user's answer hides them from later tasks.
+      replaces: {type: 'array', minItems: 1, maxItems: 8, items: {...string, maxLength: 200}},
     },
   },
 };
@@ -56,12 +75,38 @@ export function normalizeFields(fields) {
       throw Error('Invalid required flag');
     if (f.help !== undefined && (typeof f.help !== 'string' || f.help.length > 2000))
       throw Error('Invalid field help text');
+    if (f.basis !== undefined && !FIELD_BASES.includes(f.basis)) throw Error('Invalid field basis');
+    if (f.reason !== undefined && (typeof f.reason !== 'string' || f.reason.length > 300))
+      throw Error('Invalid field reason');
+    // A similarRule is only an offer: one that is no elimination rule, or sits on
+    // a field that is no yes/no decision, is left out instead of failing the question.
+    const similarRule =
+      similarDecision(f) &&
+      typeof f.similarRule === 'string' &&
+      f.similarRule.length <= 300 &&
+      HARD_RULE_LINE.test(f.similarRule.trim())
+        ? f.similarRule.trim()
+        : null;
+    if (
+      f.replaces !== undefined &&
+      (!Array.isArray(f.replaces) ||
+        !f.replaces.length ||
+        f.replaces.length > 8 ||
+        f.replaces.some((q) => typeof q !== 'string' || !q.trim() || q.length > 200))
+    )
+      throw Error('replaces must list 1–8 questions of earlier answers');
+    // The basis and its reason stay with the question so the card can show why
+    // it was asked; the search words, quote and form link only serve the check.
     const field = {
       id: f.id,
       label: f.label.trim(),
       type: f.type,
       required: f.required !== false,
       ...(f.help ? {help: f.help} : {}),
+      ...(f.basis ? {basis: f.basis} : {}),
+      ...(f.reason?.trim() ? {reason: f.reason.trim()} : {}),
+      ...(similarRule ? {similarRule} : {}),
+      ...(f.replaces ? {replaces: f.replaces.map((q) => q.trim())} : {}),
     };
     if (['select', 'multiselect'].includes(f.type)) {
       if (

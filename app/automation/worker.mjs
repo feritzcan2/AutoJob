@@ -59,12 +59,14 @@ import {
   assertSubmitAllowed,
   submissionGuidance,
   handoffGuidance,
+  confirmsApplication,
 } from '../records/submission.mjs';
 import {
   automationTaskContext,
   conversationContextVersion,
   earlierRecordAnswers,
   EARLIER_ANSWERS_RULE,
+  answerQuestionKey,
 } from './task-context.mjs';
 import {automationRunHistory} from './continuation.mjs';
 import {
@@ -158,6 +160,7 @@ import {scopedAutomationTools, collectorHidden, scoreWrites} from './tools.mjs';
 import {pageObservation, researchUrl, unchangedPageContent} from './page-content.mjs';
 import {automationPrompt} from './prompts.mjs';
 import {finishAutomationRun} from './finish.mjs';
+import {checkQuestionFields, FROM_DOCUMENTS_RULE} from './document-check.mjs';
 import {saveJevCheckpoint, settleJevDetails, releaseBlockedSource} from './jev-scan.mjs';
 import {saveJevProfile, jevProfileView} from '../jev/qualification-profile.mjs';
 const BROWSER_SETTLE_LIMIT_MS = 30000;
@@ -382,6 +385,9 @@ export function automationWorkflow({
   let lastSnapshot = null,
     lastVerification = null,
     formSubmits = null;
+  // Fields of every form step this run inspected, newest first: a record question
+  // is checked against the field it asks about (document-check.mjs).
+  let inspectedFields = [];
   // The last page a site reader returned is the Jev task's current page; it
   // has no browser tab, so observing it returns the same read.
   let readerPage = null;
@@ -1440,15 +1446,16 @@ export function automationWorkflow({
             ? await scoringDocuments()
             : scoringSources(a, undefined, db.template(a.templateId).fields)[args.source];
         if (!source) throw Error('Choose a valid scoring source.');
+        // A CV and its letters fit in one read; the facts and preferences stay short pages.
         const offset = args.offset ?? 0,
-          limit = args.limit ?? 6000;
+          limit = args.limit ?? (args.source === 'documents' ? 20000 : 6000);
         if (
           !Number.isSafeInteger(offset) ||
           offset < 0 ||
           offset > source.text.length ||
           !Number.isSafeInteger(limit) ||
           limit < 1 ||
-          limit > 6000
+          limit > 20000
         )
           throw Error('Invalid source text range.');
         return {
@@ -1633,10 +1640,72 @@ export function automationWorkflow({
               next: 'Nothing was asked. The user answered questions for other records after your context was read. Fill the form with these answers, then ask only what is still missing.',
             };
         }
+        // Fields whose words the user's documents contain go back to the agent
+        // with those passages; only the rest reach the user. A field asked again
+        // with its quote joins this run's open question for the record.
+        let fields = args.fields,
+          fromDocuments = [],
+          answerFromDocuments = null;
+        const recordQuestion =
+          !accessCheck &&
+          active.recordId &&
+          ['prepare', 'execute'].includes(active.recordOperation) &&
+          Array.isArray(fields) &&
+          fields.length;
+        if (recordQuestion) {
+          // replaces names earlier answers by their question, copied as shown.
+          const earlier = new Set(
+              earlierRecordAnswers(a.questions, args.recordId ?? active.recordId).map((e) =>
+                answerQuestionKey(e.question),
+              ),
+            ),
+            unknown = fields.flatMap((f) =>
+              (f.replaces ?? [])
+                .filter((r) => !earlier.has(answerQuestionKey(r)))
+                .map((r) => `${f.id}: "${r}"`),
+            );
+          if (unknown.length)
+            throw Error(
+              `replaces must copy the question of an earlier answer exactly as earlierAnswers shows it. Not found: ${unknown.join('; ')}`,
+            );
+          const documents = await scoringDocuments();
+          ({ask: fields, fromDocuments} = checkQuestionFields(
+            fields,
+            documents.text,
+            inspectedFields,
+          ));
+          if (fromDocuments.length)
+            answerFromDocuments = {fields: fromDocuments, rule: FROM_DOCUMENTS_RULE};
+          if (!fields.length)
+            return {
+              asked: false,
+              answerFromDocuments,
+              next: 'Nothing was asked. Fill these fields from the passages, then continue the application.',
+            };
+          const recordId = args.recordId ?? active.recordId,
+            open = (db.get(id).questions ?? []).find(
+              (q) =>
+                q.answer == null &&
+                q.runId === run.id &&
+                q.recordId === recordId &&
+                Array.isArray(q.fields) &&
+                !q.accessCheck &&
+                !q.coverLetter,
+            );
+          if (open) {
+            const added = db.extendQuestion(id, open.id, fields);
+            return {
+              ...added,
+              ...(answerFromDocuments ? {answerFromDocuments} : {}),
+              next: 'The fields joined the question already open for this record. Finish blocked when every other field is filled.',
+            };
+          }
+        }
         result = db.askQuestion(
           id,
           {
             ...args,
+            ...(recordQuestion ? {fields} : {}),
             ...(accessCheck
               ? {accessCheck, fields: args.fields?.length ? args.fields : [LOGGED_IN_FIELD]}
               : {}),
@@ -1649,6 +1718,7 @@ export function automationWorkflow({
         const asking = db.run(run.id);
         if (asking.actionId && !asking.submission && !asking.awaitingAnswer)
           db.putRun({...asking, awaitingAnswer: {at: db.now()}});
+        if (answerFromDocuments) result = {...result, answerFromDocuments};
         break;
       }
       case 'read_automation_context_part':
@@ -1934,6 +2004,23 @@ export function automationWorkflow({
         if (!args.itemId)
           throw Error('itemId is required: this task has no single assigned record');
         if (!args.url) throw Error('Observe the results page in the browser first');
+        // A confirmation for a send this run did not reserve (the user's own
+        // click on the open tab, or an earlier run that ended unconfirmed) is
+        // recorded as applied: the quote is checked against the current page.
+        if (
+          args.status === 'completed' &&
+          active.recordOperation === 'execute' &&
+          active.recordId === args.itemId &&
+          confirmsApplication(args.evidence)
+        ) {
+          const item = db.result(id, args.itemId);
+          if (
+            db.run(run.id).actionId !== item.id &&
+            (['found', 'prepared'].includes(item.status) ||
+              (item.status === 'uncertain' && item.attemptRunId !== run.id))
+          )
+            args = {...args, status: 'applied'};
+        }
         if (args.status === 'closed' || args.status === 'applied') {
           result = db.closeRecord(id, run.id, args.itemId, args, snapshots.current, {
             redirects: active.recordId === args.itemId ? db.run(run.id).listingRedirects : null,
@@ -2015,6 +2102,8 @@ export function automationWorkflow({
                 ),
               }
             : null;
+        if (active.recordId && Array.isArray(result.fields))
+          inspectedFields = [...result.fields, ...inspectedFields].slice(0, 400);
         let coverFields = active.recordOperation === 'execute' ? coverLetterFields(result) : [];
         // Without a cover letter field on this run's form pages, the letter the
         // user chose for every application goes to the upload for other documents.

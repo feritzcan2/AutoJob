@@ -14,7 +14,16 @@ export function attentionTabs(issue, tabs, sources) {
     (t) =>
       t.tabId === issue.tabId && (issue.kind === 'question' || !issue.url || t.url === issue.url),
   );
-  if (exact) return [exact];
+  // Pages the same run or record opened beside the saved tab (a popup, an
+  // application form in a new tab) are offered too, the saved tab first.
+  const related = tabs.filter(
+    (t) =>
+      t !== exact &&
+      ((issue.runId && t.runId === issue.runId) ||
+        (issue.recordId && t.recordId === issue.recordId)) &&
+      (!t.recordId || !issue.recordId || t.recordId === issue.recordId),
+  );
+  if (exact || related.length) return exact ? [exact, ...related] : related;
   const urlMatches = tabs.filter((t) => issue.url && t.url === issue.url);
   if (urlMatches.length) return urlMatches;
   if (!issue.sourceUrl) return [];
@@ -24,6 +33,20 @@ export function attentionTabs(issue, tabs, sources) {
       sources.map((s) => ({id: s.url, url: s.url})),
     ).grouped.get(issue.sourceUrl) ?? []
   );
+}
+
+export const submittedConfirmation =
+  'Did you submit this yourself and verify it (e.g. a confirmation email)? The record counts as completed and will not be submitted again.';
+
+// A tab choice shows the page title, when known, beside its address.
+export function tabChoice(tab, onclick) {
+  const pick = el('button', null, 'quiet');
+  pick.type = 'button';
+  pick.title = tab.url;
+  if (tab.title) pick.append(el('strong', tab.title), ' ');
+  pick.append(el('span', tab.url));
+  pick.onclick = onclick;
+  return pick;
 }
 
 // The table's way out of a record problem: retry the stopped action, or send
@@ -57,7 +80,8 @@ export function recordAttention(snapshot, issues) {
   );
   return (snapshot?.results ?? []).flatMap((record) => {
     const problem = !covered.has(record.id) && recordWaitsOnUser(record),
-      retry = problem && recordRetry(record);
+      retry = problem && recordRetry(record),
+      open = ['found', 'prepared', 'uncertain'].includes(record.status);
     return problem
       ? [
           {
@@ -68,8 +92,10 @@ export function recordAttention(snapshot, issues) {
             label: problem.label,
             message: problem.reason,
             next: problem.next,
-            canDismissRecord: ['found', 'prepared', 'uncertain'].includes(record.status),
+            canDismissRecord: open,
             ...(retry ? {operation: retry} : {}),
+            // The user may solve the verification and submit the form themselves.
+            ...(open && problem.category === 'verification' ? {canMarkSubmitted: true} : {}),
           },
         ]
       : [];
@@ -160,14 +186,9 @@ export function automationAttentionPanel(
           await focus(tabs[0]);
           return;
         }
-        choices.replaceChildren(el('p', 'Choose the related open tab:'));
+        choices.replaceChildren(el('p', `${tabs.length} related tabs are open. Choose one:`));
         choices.hidden = false;
-        for (const tab of tabs) {
-          const pick = el('button', tab.url, 'quiet');
-          pick.type = 'button';
-          pick.onclick = () => focus(tab);
-          choices.append(pick);
-        }
+        for (const tab of tabs) choices.append(tabChoice(tab, () => focus(tab)));
       } catch (error) {
         feedback.textContent = error.message;
       } finally {
@@ -488,12 +509,7 @@ export function automationAttentionPanel(
         }
         choices.replaceChildren(el('p', 'Choose this source’s open tab:'));
         choices.hidden = false;
-        for (const tab of tabs) {
-          const button = el('button', tab.url, 'quiet');
-          button.type = 'button';
-          button.onclick = () => focus(tab);
-          choices.append(button);
-        }
+        for (const tab of tabs) choices.append(tabChoice(tab, () => focus(tab)));
       });
     if (resume)
       resume.onclick = () =>
@@ -577,6 +593,29 @@ export function automationAttentionPanel(
     list.append(card);
     return {card, open};
   }
+  // Marks the card's record as submitted (as the table's Applied does) after the
+  // user submitted it themselves, e.g. once they solved a verification.
+  function submittedButton(issue, open, feedback) {
+    const workspace = owner,
+      submitted = el('button', 'Submitted', 'quiet');
+    submitted.type = 'button';
+    submitted.dataset.recordSubmitted = issue.recordId;
+    submitted.title = 'If you submitted it yourself, mark the record as completed';
+    submitted.onclick = async () => {
+      if (!window.confirm(submittedConfirmation)) return;
+      open.disabled = submitted.disabled = true;
+      feedback.textContent = '';
+      try {
+        await api.automationMarkSubmitted(workspace, issue.recordId);
+        if (owner === workspace) await refresh();
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        open.disabled = submitted.disabled = false;
+      }
+    };
+    return submitted;
+  }
   // A record whose operation stopped or whose outcome is unclear: its actions live in the table.
   function createRecordProblem(issue) {
     const card = el('article', null, 'automation-help-card'),
@@ -618,6 +657,7 @@ export function automationAttentionPanel(
       actions.append(retry);
     }
     actions.append(tab.open);
+    if (issue.canMarkSubmitted) actions.append(submittedButton(issue, open, feedback));
     if (issue.canDismissRecord) actions.append(skipButton(issue, open, feedback));
     card.append(
       heading,
@@ -678,7 +718,7 @@ export function automationAttentionPanel(
     card.dataset.issueId = issue.id;
     const form = questionForm(
       workspace,
-      {id: issue.id, question: issue.message, fields: issue.fields},
+      {id: issue.id, question: issue.message, fields: issue.fields, recordId: issue.recordId},
       async (value) => {
         await api.workspaceAnswer(workspace, issue.id, value);
         if (owner === workspace) await refresh();

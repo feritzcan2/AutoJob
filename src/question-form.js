@@ -1,4 +1,5 @@
 import {asksForLogin} from '../app/automation/login-question.mjs';
+import {SIMILAR_KEY, similarDecision} from '../app/automation/question-forms.mjs';
 const node = (tag, value) => {
   const e = document.createElement(tag);
   if (value !== undefined) e.textContent = value;
@@ -33,6 +34,8 @@ export function questionForm(candidate, q, submit) {
   } catch {}
   const fields = q.fields ?? [{id: 'answer', label: q.question, type: 'text', required: true}],
     readers = new Map(),
+    // Decisions the user applies to similar listings too.
+    similar = new Map(),
     customKey = key + ':custom';
   let customDraft = {};
   try {
@@ -50,6 +53,12 @@ export function questionForm(candidate, q, submit) {
       legend = node('legend', f.label + (f.required ? ' *' : ''));
     box.append(legend);
     if (f.help) box.append(node('p', f.help));
+    // Why the agent could not answer it from the saved profile and documents.
+    if (f.reason) {
+      const why = node('p', 'Why you are asked: ' + f.reason);
+      why.className = 'question-field-reason';
+      box.append(why);
+    }
     if (f.type === 'multiselect') {
       const checks = f.options.map((option) => {
         const label = node('label'),
@@ -103,6 +112,20 @@ export function questionForm(candidate, q, submit) {
       };
       syncCustom();
       box.append(select, customInput);
+      if (q.recordId && similarDecision(f)) {
+        const label = node('label'),
+          check = node('input');
+        label.className = 'question-field-similar';
+        check.type = 'checkbox';
+        label.append(check, node('span', 'Do the same for similar listings'));
+        box.append(label);
+        if (f.similarRule) {
+          const rule = node('p', 'With No, this elimination rule is also saved: ' + f.similarRule);
+          rule.className = 'question-field-reason';
+          box.append(rule);
+        }
+        similar.set(f.id, check);
+      }
       readers.set(f.id, () =>
         state.enabled
           ? customInput.value.trim() || null
@@ -209,6 +232,10 @@ export function questionForm(candidate, q, submit) {
             return `${f.label}: ${typeof value === 'boolean' ? (value ? 'Yes' : 'No') : Array.isArray(value) ? value.join(', ') : value}`;
           })
           .join('\n');
+    const withSimilar = (answers) => {
+      const ids = [...similar].filter(([, check]) => check.checked).map(([id]) => id);
+      return ids.length ? {...answers, [SIMILAR_KEY]: ids} : answers;
+    };
     button.disabled = true;
     error.textContent = '';
     try {
@@ -220,7 +247,7 @@ export function questionForm(candidate, q, submit) {
             : q.fields
               ? hasCustom
                 ? writtenAnswers()
-                : values
+                : withSimilar(values)
               : values.answer,
       );
       localStorage.removeItem(key);

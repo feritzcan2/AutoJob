@@ -18,6 +18,7 @@ import {
 } from '../../records/operations.mjs';
 import {siteKey} from '../../browser/site-access.mjs';
 import {LOGGED_IN_FIELD} from '../login-question.mjs';
+import {addHardRule} from '../profile-updates.mjs';
 // WebTasks methods: the workspace conversation worker, setup and answers.
 export const conversationMethods = {
   conversationWorker(id) {
@@ -134,6 +135,24 @@ export const conversationMethods = {
   async answerOne(id, questionId, value) {
     this.assertConversationAvailable(id);
     const answer = this.db.answerQuestion(id, questionId, value);
+    // A No the user applies to similar listings becomes the elimination rule
+    // the agent offered, so scoring settles such listings without a question.
+    for (const f of answer.fields ?? [])
+      if (answer.standing?.includes(f.id) && f.similarRule && answer.answerValues?.[f.id] === false)
+        try {
+          if (addHardRule(this.db, id, f.similarRule))
+            this.db.message(
+              id,
+              'system',
+              'Added elimination rule from your answer: ' + f.similarRule,
+            );
+        } catch (error) {
+          this.db.message(
+            id,
+            'system',
+            'The elimination rule could not be added: ' + error.message,
+          );
+        }
     this.changed(id);
     if (answer.conversation) {
       if (!(this.db.get(id).questions ?? []).some((q) => q.conversation && q.answer == null)) {

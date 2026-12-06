@@ -1,6 +1,12 @@
 // @ts-check
 import {isConversation} from '../../workspaces/conversation.mjs';
-import {normalizeFields, validateAnswers, OUTCOME_FIELD} from '../question-forms.mjs';
+import {
+  normalizeFields,
+  validateAnswers,
+  OUTCOME_FIELD,
+  SIMILAR_KEY,
+  similarDecision,
+} from '../question-forms.mjs';
 import {randomUUID} from 'node:crypto';
 import {boundedText} from '../../templates/catalog.mjs';
 import {json} from './rows.mjs';
@@ -86,11 +92,34 @@ export const questionMethods = {
     this.questionAsked?.(id, question);
     return question;
   },
+  // Adds fields to an open question: a record task asks again a field the
+  // document check returned, and the user still answers one form.
+  extendQuestion(id, questionId, fields) {
+    const a = this.get(id),
+      question = (a.questions ?? []).find((q) => q.id === questionId);
+    if (!question || question.answer != null) throw Error('The question is no longer open');
+    const added = normalizeFields(fields).filter(
+      (f) => !question.fields.some((current) => current.id === f.id),
+    );
+    if (!added.length) return question;
+    const updated = {...question, fields: normalizeFields([...question.fields, ...added])};
+    this.store.workspaces.tasks.atomic(() => {
+      this.put({...a, questions: a.questions.map((q) => (q.id === questionId ? updated : q))});
+      this.event(id, 'question_asked', {id: questionId});
+    });
+    return updated;
+  },
   answerQuestion(id, questionId, value) {
     const a = this.get(id),
       question = (a.questions ?? []).find((q) => q.id === questionId);
     if (!question) throw Error('The question does not belong to this workspace');
     if (question.answer !== null) throw Error('This question was already answered');
+    // Decisions the user applies to similar listings travel next to the values.
+    let similar = [];
+    if (value && typeof value === 'object' && !Array.isArray(value) && SIMILAR_KEY in value) {
+      ({[SIMILAR_KEY]: similar, ...value} = value);
+      similar = Array.isArray(similar) ? similar : [];
+    }
     // An instruction replaces the answer: the user tells the agent what to do
     // instead of supplying the asked facts.
     const instruction =
@@ -115,6 +144,10 @@ export const questionMethods = {
       ...(documents.length ? {documents} : {}),
       answeredAt: this.now(),
     };
+    const standing = (question.fields ?? [])
+      .filter((f) => similar.includes(f.id) && similarDecision(f) && result.values?.[f.id] != null)
+      .map((f) => f.id);
+    if (question.recordId && standing.length) updated.standing = standing;
     const runId = question.runId ?? question.browserContext?.runId,
       origin = runId
         ? json(

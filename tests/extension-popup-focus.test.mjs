@@ -16,15 +16,22 @@ const settle = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A Chrome with the given windows and tabs and background.js loaded into it.
 // One AutoJob client is connected and has claimed the tab `owned`.
-async function chromeWith({windows, tabs, focused, owned}) {
+async function chromeWith({windows, tabs, focused, owned, os = 'win'}) {
   const calls = [];
   const state = {
     windows: new Map(windows.map((id) => [id, {id, state: 'normal'}])),
     tabs: new Map(tabs.map((t) => [t.id, {...t}])),
     focused,
+    // Windows keeps the foreground with the application in front.
+    refuseFocus: false,
   };
   const chrome = {
-    runtime: {id: 'ext', onMessage: event(), getManifest: () => ({version: '1'})},
+    runtime: {
+      id: 'ext',
+      onMessage: event(),
+      getManifest: () => ({version: '1'}),
+      getPlatformInfo: async () => ({os}),
+    },
     storage: {
       session: {
         get: async (key) => (key === 'knownTabs' ? {knownTabs: [owned]} : {}),
@@ -61,7 +68,7 @@ async function chromeWith({windows, tabs, focused, owned}) {
       update: async (id, change) => {
         calls.push(['windows.update', id, {...change}]);
         if (change.state) state.windows.get(id).state = change.state;
-        if (change.focused) state.focused = id;
+        if (change.focused && !state.refuseFocus) state.focused = id;
         else if (change.state === 'minimized' && state.focused === id) state.focused = NONE;
         return chrome.windows.get(id);
       },
@@ -171,6 +178,40 @@ test('focusing a minimized window opens it again', async () => {
   });
   await settle();
   assert.deepEqual(env.calls, [['windows.update', 1, {focused: true, state: 'normal'}]]);
+});
+
+// The app asks for the record's tab while it is in front of Chrome.
+async function focusRefused(os, windowState) {
+  const env = await chromeWith({...layout, focused: NONE, os});
+  env.state.refuseFocus = true;
+  env.state.windows.get(1).state = windowState;
+  env.socket.onmessage({
+    data: JSON.stringify({id: 2, method: 'windows.update', params: {windowId: 1, focused: true}}),
+  });
+  await settle(200);
+  assert.deepEqual(env.socket.sent.at(-1), {id: 2, result: {}});
+  return env;
+}
+
+test('a window Windows keeps behind the app is restored on top in its own size', async () => {
+  for (const windowState of ['normal', 'maximized']) {
+    const env = await focusRefused('win', windowState);
+    assert.deepEqual(env.calls, [
+      ['windows.update', 1, {focused: true}],
+      ['windows.update', 1, {state: 'minimized'}],
+      ['windows.update', 1, {state: windowState, focused: true}],
+    ]);
+  }
+});
+
+test('a full-screen window or another system keeps its window as it is', async () => {
+  for (const [os, windowState] of [
+    ['win', 'fullscreen'],
+    ['mac', 'normal'],
+  ]) {
+    const env = await focusRefused(os, windowState);
+    assert.deepEqual(env.calls, [['windows.update', 1, {focused: true}]]);
+  }
 });
 
 test('a window Chrome raises just after the popup event still goes back', async () => {

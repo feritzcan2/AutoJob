@@ -1,6 +1,6 @@
 import {questionForm} from './question-form.js';
 import {automationAttention} from '../app/automation/attention.mjs';
-import {attentionTabs} from './automation-attention.js';
+import {attentionTabs, submittedConfirmation, tabChoice} from './automation-attention.js';
 import './answers-page.css';
 const el = (tag, text, cls) => {
   const node = document.createElement(tag);
@@ -65,7 +65,7 @@ export function answersPage(root, api, {refresh, openFiles = () => {}}) {
         ? button('Review on the Files page', openFiles, 'primary')
         : questionForm(
             workspace,
-            {id, question: issue.message, fields: issue.fields},
+            {id, question: issue.message, fields: issue.fields, recordId: issue.recordId},
             async (value) => {
               await api.workspaceAnswer(workspace, id, value);
               await refresh();
@@ -88,10 +88,10 @@ export function answersPage(root, api, {refresh, openFiles = () => {}}) {
           await api.focusWorkspaceTab(owner, tabs[0].tabId);
           return;
         }
-        choices.replaceChildren(el('p', 'Choose the open tab:'));
+        choices.replaceChildren(el('p', `${tabs.length} related tabs are open. Choose one:`));
         for (const item of tabs)
           choices.append(
-            button(item.url, async () => {
+            tabChoice(item, async () => {
               try {
                 await api.focusWorkspaceTab(owner, item.tabId);
                 choices.replaceChildren();
@@ -122,6 +122,25 @@ export function answersPage(root, api, {refresh, openFiles = () => {}}) {
       }
     });
     tools.append(tab, attach);
+    // The user may solve the CAPTCHA and submit the form themselves.
+    if (issue.verification && issue.canDismissRecord) {
+      const submitted = button('Submitted', async () => {
+        if (!window.confirm(submittedConfirmation)) return;
+        submitted.disabled = true;
+        feedback.textContent = '';
+        try {
+          await api.automationMarkSubmitted(owner, issue.recordId);
+          await refresh();
+        } catch (error) {
+          feedback.textContent = error.message;
+        } finally {
+          submitted.disabled = false;
+        }
+      });
+      submitted.dataset.recordSubmitted = issue.recordId;
+      submitted.title = 'If you submitted it yourself, mark the record as completed';
+      tools.append(submitted);
+    }
     if (issue.canDismissRecord) {
       const dismiss = button(
         'Skip',

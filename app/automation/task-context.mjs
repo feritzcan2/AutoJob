@@ -126,7 +126,14 @@ export const conversationContextVersion = (a) =>
     .digest('hex');
 
 export const EARLIER_ANSWERS_RULE =
-  'Answers the user gave for other records, newest first. Reuse every general fact about the user (gender, permits, languages, start date, notice period, hours, salary, contact details, past employers) even when this form words the question or its options differently: pick the option with the same meaning. Prefer the newest answer. An answer that tells you to fill the field yourself, in any language (instruction: true marks one given instead of the form), means: work it out from the saved facts and documents, here too, without asking again. Do not carry over a decision about another record (such as applying despite a requirement) or a text written for another company.';
+  'Answers the user gave for other records, newest first. Reuse every general fact about the user (gender, permits, languages, start date, notice period, hours, salary, contact details, past employers) even when this form words the question or its options differently: pick the option with the same meaning. Prefer the newest answer. An answer that tells you to fill the field yourself, in any language (instruction: true marks one given instead of the form), means: work it out from the saved facts and documents, here too, without asking again. Do not carry over a decision about another record (such as applying despite a requirement) or a text written for another company, unless the answer has standing: true: the user chose it for similar listings, so decide a listing with the same condition (its context says which) the same way without asking. When answers about the same fact conflict, ask that fact once with replaces listing the question of each conflicting answer; the new answer then replaces them.';
+// Compares an earlier answer's question with a field's replaces entry.
+export const answerQuestionKey = (text) =>
+  String(text ?? '')
+    .slice(0, 200)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
 // Answers the user gave for other records, one entry per answered field,
 // newest first. Every short answer is kept so no general fact falls out of
 // view; long free texts are mostly about one listing, so only a few stay.
@@ -134,7 +141,9 @@ export const EARLIER_ANSWERS_RULE =
 // what arrived since its context was built).
 export function earlierRecordAnswers(questions, recordId, {answeredAfter = -Infinity} = {}) {
   const earlierAnswers = [],
-    seen = new Set();
+    seen = new Set(),
+    // Questions of older answers a newer answer settled (field.replaces).
+    replaced = new Set();
   let longAnswers = 0;
   for (const q of (questions ?? [])
     .filter(
@@ -160,11 +169,14 @@ export function earlierRecordAnswers(questions, recordId, {answeredAfter = -Infi
       ? answered.map((f) => ({
           question: f.label,
           answer: typeof values[f.id] === 'string' ? values[f.id] : JSON.stringify(values[f.id]),
+          // A decision the user applies to similar listings, with the question
+          // that names the listing's condition.
+          ...(q.standing?.includes(f.id) ? {standing: true, context: q.text.slice(0, 400)} : {}),
         }))
       : [{question: q.text, answer: q.answer, ...(q.instruction ? {instruction: true} : {})}];
     for (const {question, answer, ...entry} of entries) {
       const key = question + '\n' + answer;
-      if (seen.has(key)) continue;
+      if (seen.has(key) || replaced.has(answerQuestionKey(question))) continue;
       seen.add(key);
       if (answer.length > 200 && ++longAnswers > 3) continue;
       earlierAnswers.push({
@@ -173,6 +185,8 @@ export function earlierRecordAnswers(questions, recordId, {answeredAfter = -Infi
         ...entry,
       });
     }
+    // Answers are read newest first, so a settled conflict hides only older ones.
+    for (const f of answered) for (const r of f.replaces ?? []) replaced.add(answerQuestionKey(r));
   }
   return earlierAnswers;
 }

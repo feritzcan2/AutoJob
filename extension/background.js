@@ -197,6 +197,7 @@ const methods = {
       focused: Boolean(focused),
       ...(minimized ? {state: 'normal'} : {}),
     });
+    if (focused) await raise(windowId);
     return {};
   },
   'debugger.attach': async (client, {tabId}) => {
@@ -358,6 +359,20 @@ chrome.windows
     if (!focus.seen) focus = {...focus, current: window.focused ? window.id : NO_WINDOW};
   })
   .catch(() => {});
+// Windows gives the foreground only to the application in front, so a Chrome
+// window behind the desktop app just flashes in the taskbar when focused.
+// Restoring it from minimized puts it on top in its maximized or normal size.
+async function raise(windowId) {
+  for (const wait of [0, 100]) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    if ((await chrome.windows.get(windowId)).focused) return;
+  }
+  if ((await chrome.runtime.getPlatformInfo()).os !== 'win') return;
+  const {state} = await chrome.windows.get(windowId);
+  if (state !== 'normal' && state !== 'maximized') return;
+  await chrome.windows.update(windowId, {state: 'minimized'});
+  await chrome.windows.update(windowId, {state, focused: true});
+}
 // Chrome raises the window of a popup or a foreground new tab, also when a tab
 // working in the background opened it. Give the focus back to the Chrome window
 // the user had, or minimize the raised window when another application had it.

@@ -13,8 +13,35 @@ import {sourceStop} from './stop.mjs';
 import {holdForTechnicalRetry} from './recovery.mjs';
 import {searchLearning, searchLearningSummary} from '../sources/search-learning.mjs';
 import {recipeNeedsTerms} from '../sources/recipe.mjs';
-import {recordBlocker} from '../records/blockers.mjs';
+import {recordBlocker, BLOCKER_REASON_MAX} from '../records/blockers.mjs';
 import {submissionUnsent} from '../records/submission.mjs';
+
+// Why an execute whose send is unconfirmed stopped. A step only the user can
+// take on the open tab (a code sent by email, a sign-in, an answer, a payment)
+// stays as the agent reported it, and an error the site showed after the
+// click is quoted. Anything else, a CAPTCHA after the click included, gets the
+// generic sentence: the send itself is what the user has to check.
+const USER_STEPS = ['needs_code', 'needs_login', 'needs_answer', 'needs_payment'];
+export function uncertainSubmissionBlocker(blocker, submission) {
+  if (USER_STEPS.includes(blocker?.category)) return blocker;
+  const quote = String(submission?.quote ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (submission?.outcome === 'error' && quote) {
+    const prefix = 'The site showed an error after the submit click: ',
+      room = BLOCKER_REASON_MAX - prefix.length - 2;
+    return {
+      category: 'site_problem',
+      reason: `${prefix}"${quote.length > room ? quote.slice(0, room - 1) + '…' : quote}"`,
+      userAction: 'Check whether it arrived, then send again or mark it',
+    };
+  }
+  return {
+    category: 'technical',
+    reason: 'The submission result could not be confirmed.',
+    userAction: 'Send it again or mark it yourself',
+  };
+}
 
 // finish_automation_run: check that the reported status is backed by the saved
 // task state, ask the user what only they can answer, then report the run.
@@ -147,11 +174,7 @@ export function finishAutomationRun({
       attempted &&
       (item.status === 'uncertain' || (item.status === 'executing' && active.actionId === item.id))
     )
-      blocker = {
-        category: 'technical',
-        reason: 'The submission result could not be confirmed.',
-        userAction: 'Send it again or mark it yourself',
-      };
+      blocker = uncertainSubmissionBlocker(blocker, active.submission);
   }
   // A CAPTCHA before anything was sent: the user solves it on the open tab and
   // the answer resumes the task there. The page's own verification state

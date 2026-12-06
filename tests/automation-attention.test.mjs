@@ -122,6 +122,29 @@ test('question cards keep the exact tab across login redirects and history pruni
   assert.equal(issue.tabId, 'login');
 });
 
+test('question cards offer every open tab of their run or record, the saved tab first', () => {
+  const issue = {kind: 'question', tabId: 'form', runId: 'run', recordId: 'record', url: null},
+    saved = {tabId: 'form', url: 'https://apply.example/form', runId: 'run', recordId: 'record'},
+    popup = {tabId: 'popup', url: 'https://auth.example/login', runId: 'run'},
+    listing = {tabId: 'listing', url: 'https://jobs.example/1', recordId: 'record'},
+    foreign = {tabId: 'foreign', url: 'https://jobs.example/2', runId: 'run', recordId: 'other'},
+    unrelated = {tabId: 'unrelated', url: 'https://apply.example/form', runId: 'other-run'};
+  assert.deepEqual(attentionTabs(issue, [unrelated, foreign, listing, popup, saved], []), [
+    saved,
+    listing,
+    popup,
+  ]);
+  assert.deepEqual(
+    attentionTabs(issue, [unrelated, popup], []),
+    [popup],
+    'A closed saved tab still leaves the run’s other tabs',
+  );
+  assert.deepEqual(
+    attentionTabs({...issue, runId: undefined, recordId: undefined}, [saved, popup], []),
+    [saved],
+  );
+});
+
 test('questions save their observed tab and old questions recover it from durable runs', (t) => {
   const store = new WorkspaceDatabase(':memory:');
   t.after(() => store.close());
@@ -505,4 +528,20 @@ test('records waiting on the user reach a sidebar page; other stopped records do
       },
     },
   ]);
+  const verification = record('captcha', {
+    recordAction: {
+      lastTask: {
+        kind: 'execute',
+        state: 'blocked',
+        at: 2,
+        blocker: {category: 'verification', reason: 'Solve the CAPTCHA.'},
+      },
+    },
+  });
+  assert.equal(
+    recordAttention({results: [verification]}, [])[0].canMarkSubmitted,
+    true,
+    'a verification the user solved can be marked submitted',
+  );
+  assert.equal(recordAttention({results}, issues)[0].canMarkSubmitted, undefined);
 });

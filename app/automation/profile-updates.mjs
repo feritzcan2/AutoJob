@@ -2,6 +2,7 @@
 import {planInput, missingProfileFields} from '../templates/catalog.mjs';
 import {assertAutoApplyThreshold} from '../scoring/thresholds.mjs';
 import {autoContactsMode} from '../records/operation-definitions.mjs';
+import {normalizeHardRules} from '../../src/hard-rules.js';
 
 const fields = ['title', 'goal', 'criteria', 'instructions', 'facts', 'mode'];
 export const profilePlan = (plan) =>
@@ -115,4 +116,30 @@ export function applyProfileUpdate(db, id) {
     db.event(id, 'profile_applied', {revision: next.revision, savedAt: update.savedAt});
     return true;
   });
+}
+
+// Adds one elimination rule the user chose from a question card. The profile
+// changes in place, so running tasks continue and later scoring reads the rule;
+// a profile update the user saved but that is not applied yet gets the rule too.
+export function addHardRule(db, id, rule) {
+  const a = db.get(id),
+    pending = a.profileUpdate,
+    criteria = pending?.plan.criteria ?? a.criteria,
+    current = String(criteria?.hard_rules ?? '').trim(),
+    lines = current.split('\n').map((line) => line.trim().toLowerCase());
+  if (lines.includes(rule.trim().toLowerCase())) return false;
+  const hardRules = normalizeHardRules([current, rule.trim()].filter(Boolean).join('\n'));
+  if (pending) {
+    db.put({
+      ...a,
+      profileUpdate: {
+        ...pending,
+        plan: {...pending.plan, criteria: {...criteria, hard_rules: hardRules}},
+      },
+    });
+    return true;
+  }
+  queueProfileUpdate(db, id, {criteria: {...criteria, hard_rules: hardRules}});
+  applyProfileInPlace(db, id);
+  return true;
 }
