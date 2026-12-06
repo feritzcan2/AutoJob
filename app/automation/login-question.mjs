@@ -79,3 +79,5 @@ export function validateLoginQuestion(page, proof) {
     );
   return {kind: 'login', url: page.url, evidence: quote, snapshotId: page.id};
 }
+// The page shows a visible password or one-time code field.
+export const asksForCredentials = (page) => credentialField(page, browserRenderedText(page));

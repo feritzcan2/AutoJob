@@ -808,6 +808,7 @@ test('interviews can research and interact without activating sources or schedul
     'hard_rules',
     'ranking',
     'score_threshold',
+    'auto_apply_unverified',
     'auto_contacts',
     'save_score_threshold',
   ]);

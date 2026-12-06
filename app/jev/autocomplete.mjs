@@ -77,7 +77,8 @@ export async function selectAutocomplete(slot, args, owner, reader) {
     input = handle.asElement();
   let wrote = false,
     clicked = false,
-    opened = false;
+    opened = false,
+    typedAhead = false;
   const read = () =>
     input.evaluate((e) => {
       const c = window.__jevFast,
@@ -95,8 +96,13 @@ export async function selectAutocomplete(slot, args, owner, reader) {
       if (!guard) return null;
       // Query and selected-caption changes are expected during selection;
       // identity, label, ownership and form are not (guard slots 7 and 17).
+      // A dropdown button may name itself with its caption ("Country: Denmark");
+      // that part of its label (slot 6) changes with the choice too.
+      const shown = widget.editable === false ? (widget.value ?? '') : '';
       return {
-        identity: guard.filter((_, i) => i !== 7 && i !== 17),
+        identity: guard
+          .map((v, i) => (i === 6 && shown && typeof v === 'string' ? v.replace(shown, '') : v))
+          .filter((_, i) => i !== 7 && i !== 17),
         value: widget.value ?? e.value,
         announced: c.announced?.(e) ?? '',
         valid: (e.validity?.valid ?? true) && e.getAttribute('aria-invalid') !== 'true',
@@ -144,7 +150,7 @@ export async function selectAutocomplete(slot, args, owner, reader) {
       opened = true;
       await click(slot.page, current.point);
     }
-    if (args.text !== undefined && initial.editable === false) {
+    if ((args.text !== undefined || !listOnly) && initial.editable === false) {
       // A dropdown button: type into the search box its open popup shows.
       const until = Date.now() + 1500;
       while (!(current = await read())?.search && Date.now() < until)
@@ -159,7 +165,20 @@ export async function selectAutocomplete(slot, args, owner, reader) {
         );
       // With a wanted option the text only aids the search; without a search
       // box the option is picked from the (scrolled) list below.
-      if (current.search) {
+      if (!current.search) {
+        // A long or virtualized list moves to an option typed on its focused
+        // trigger (type-ahead, as on a native select). Only the first word is
+        // typed: a space picks the highlighted option in such lists.
+        const word = normalize(args.option).split(' ')[0];
+        if (
+          word &&
+          !current.options.some((o) => normalize(o.label) === normalize(args.option)) &&
+          (await input.evaluate((e) => e.getRootNode().activeElement === e))
+        ) {
+          wrote = typedAhead = true;
+          await slot.page.keyboard.type(word, {delay: 40});
+        }
+      } else if (args.text !== undefined) {
         const search = await slot.page.evaluateHandle(
           (node) => window.__jevFast.nodes.get(node),
           current.search,
@@ -294,8 +313,13 @@ export async function selectAutocomplete(slot, args, owner, reader) {
     // The wanted option, or the full list, may lie below the rendered part.
     // Scroll the popup list from its top in bounded steps; never past its end.
     const seen = new Set(current.options.map((o) => o.label));
-    if (!match && current.options.length) {
-      await scrollOptions(slot.page, current.options[0].node, {top: true}).catch(() => false);
+    // Type-ahead moved the list to the first option with that word, so the
+    // wanted one is there or below it; scroll on from there first. A list that
+    // ignored the keys is then read once more from its top.
+    for (const fromTop of typedAhead ? [false, true] : [true]) {
+      if (match || !current.options.length) break;
+      if (fromTop)
+        await scrollOptions(slot.page, current.options[0].node, {top: true}).catch(() => false);
       for (let step = 0; step < 60; step++) {
         await new Promise((resolve) => setTimeout(resolve, 120));
         current = await read();
@@ -405,6 +429,10 @@ export async function selectAutocomplete(slot, args, owner, reader) {
     }
     clicked = true;
     await new Promise((resolve) => setTimeout(resolve, 100));
+    // A field an earlier submit marked invalid may keep that mark until the
+    // next submit; a valid selection then cannot clear it. It still needs the
+    // exact option shown or selected.
+    const validAfter = (state) => state.valid || initial.valid === false;
     const verifyUntil = Date.now() + 1000;
     let actual,
       verified = false;
@@ -417,7 +445,7 @@ export async function selectAutocomplete(slot, args, owner, reader) {
         !!state &&
         same(state.identity, initial.identity) &&
         normalize(actual) === normalize(match.label) &&
-        state.valid &&
+        validAfter(state) &&
         (!state.expanded || Boolean(chip));
       if (verified) {
         if (state.expanded) await input.press('Escape');
@@ -432,7 +460,8 @@ export async function selectAutocomplete(slot, args, owner, reader) {
     if (!verified) {
       let state = await read();
       if (
-        state?.valid &&
+        state &&
+        validAfter(state) &&
         !state.expanded &&
         same(state.identity, initial.identity) &&
         state.point
@@ -458,7 +487,7 @@ export async function selectAutocomplete(slot, args, owner, reader) {
           selected &&
           !!state &&
           same(state.identity, initial.identity) &&
-          state.valid &&
+          validAfter(state) &&
           !state.expanded;
         actual = state?.selectedLabels?.[0] || state?.value;
       }

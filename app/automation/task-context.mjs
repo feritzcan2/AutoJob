@@ -10,7 +10,7 @@ import {setupAgentOnboarding} from '../agents/setup-agent.mjs';
 import {findOperation, operationFor} from '../templates/contract.mjs';
 import {sourceMode} from '../sources/automation-sources.mjs';
 import {SOURCE_SCAN_INSTRUCTIONS} from '../sources/scan.mjs';
-import {directRecordInstructions} from '../records/operation-definitions.mjs';
+import {directRecordInstructions, autoApplyUnverified} from '../records/operation-definitions.mjs';
 import {siteExtensionKind} from '../site-extensions/index.mjs';
 import {searchLearning, searchLearningContext} from '../sources/search-learning.mjs';
 import {createHash} from 'node:crypto';
@@ -125,6 +125,58 @@ export const conversationContextVersion = (a) =>
     )
     .digest('hex');
 
+export const EARLIER_ANSWERS_RULE =
+  'Answers the user gave for other records, newest first. Reuse every general fact about the user (gender, permits, languages, start date, notice period, hours, salary, contact details, past employers) even when this form words the question or its options differently: pick the option with the same meaning. Prefer the newest answer. An answer that tells you to fill the field yourself, in any language (instruction: true marks one given instead of the form), means: work it out from the saved facts and documents, here too, without asking again. Do not carry over a decision about another record (such as applying despite a requirement) or a text written for another company.';
+// Answers the user gave for other records, one entry per answered field,
+// newest first. Every short answer is kept so no general fact falls out of
+// view; long free texts are mostly about one listing, so only a few stay.
+// answeredAfter keeps only answers given after that time (an open task reads
+// what arrived since its context was built).
+export function earlierRecordAnswers(questions, recordId, {answeredAfter = -Infinity} = {}) {
+  const earlierAnswers = [],
+    seen = new Set();
+  let longAnswers = 0;
+  for (const q of (questions ?? [])
+    .filter(
+      (q) =>
+        q.answer != null &&
+        q.recordId &&
+        q.recordId !== recordId &&
+        q.answeredAt > answeredAfter &&
+        // A cover letter belongs to its own employer.
+        !q.coverLetter &&
+        !q.accessCheck &&
+        !q.outcome &&
+        !q.resolution,
+    )
+    // Reversed first so answers given in the same millisecond keep newest first.
+    .reverse()
+    .sort((x, y) => y.answeredAt - x.answeredAt)) {
+    const values = q.answerValues ?? {},
+      answered = (q.fields ?? []).filter((f) => values[f.id] != null && values[f.id] !== '');
+    // An instruction answer replaces the form: what the user said to do
+    // instead, such as filling a field themselves left to the agent.
+    const entries = answered.length
+      ? answered.map((f) => ({
+          question: f.label,
+          answer: typeof values[f.id] === 'string' ? values[f.id] : JSON.stringify(values[f.id]),
+        }))
+      : [{question: q.text, answer: q.answer, ...(q.instruction ? {instruction: true} : {})}];
+    for (const {question, answer, ...entry} of entries) {
+      const key = question + '\n' + answer;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (answer.length > 200 && ++longAnswers > 3) continue;
+      earlierAnswers.push({
+        question: question.slice(0, 200),
+        answer: answer.slice(0, 600),
+        ...entry,
+      });
+    }
+  }
+  return earlierAnswers;
+}
+
 // Keep current rules and exact authorizations; old runs and unrelated rows are
 // available through lookup tools instead of replaying them at every start.
 // A listing read through a site extension: the text a scan assesses, without site chrome.
@@ -227,6 +279,16 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
     };
   const batch = batchScoring(active),
     assignedRecord = !batch && active.recordId ? db.result(id, active.recordId) : null;
+  // Hold rules the listing leaves unanswered: the user's own request to apply,
+  // or the setting to also apply to held listings, already decides them.
+  const heldRules =
+    active.recordOperation === 'execute' &&
+    assignedRecord?.assessment?.eligibility === 'unverified' &&
+    (active.request?.manual || autoApplyUnverified(a.criteria))
+      ? (assignedRecord.assessment.ruleResults ?? [])
+          .filter((rule) => rule.ifNotStated === 'hold' && rule.result === 'unknown')
+          .map((rule) => rule.text)
+      : [];
   const assignedRecords = batch
     ? active.recordIds.map((itemId) => {
         const item = db.result(id, itemId);
@@ -248,51 +310,10 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
       })
     : null;
   const savedPage = assignedRecord ? db.browserEvidence.latest(active, assignedRecord.url) : null;
-  // Answers the user gave for other records, one entry per answered field,
-  // newest first. Every short answer is kept so no general fact falls out of
-  // view; long free texts are mostly about one listing, so only a few stay.
-  const earlierAnswers = [];
-  if (assignedRecord && ['prepare', 'execute'].includes(active.recordOperation)) {
-    const seen = new Set();
-    let longAnswers = 0;
-    for (const q of (a.questions ?? [])
-      .filter(
-        (q) =>
-          q.answer != null &&
-          q.recordId &&
-          q.recordId !== assignedRecord.id &&
-          // A cover letter belongs to its own employer.
-          !q.coverLetter &&
-          !q.accessCheck &&
-          !q.outcome &&
-          !q.resolution,
-      )
-      // Reversed first so answers given in the same millisecond keep newest first.
-      .reverse()
-      .sort((x, y) => y.answeredAt - x.answeredAt)) {
-      const values = q.answerValues ?? {},
-        answered = (q.fields ?? []).filter((f) => values[f.id] != null && values[f.id] !== '');
-      // An instruction answer replaces the form: what the user said to do
-      // instead, such as filling a field themselves left to the agent.
-      const entries = answered.length
-        ? answered.map((f) => ({
-            question: f.label,
-            answer: typeof values[f.id] === 'string' ? values[f.id] : JSON.stringify(values[f.id]),
-          }))
-        : [{question: q.text, answer: q.answer, ...(q.instruction ? {instruction: true} : {})}];
-      for (const {question, answer, ...entry} of entries) {
-        const key = question + '\n' + answer;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        if (answer.length > 200 && ++longAnswers > 3) continue;
-        earlierAnswers.push({
-          question: question.slice(0, 200),
-          answer: answer.slice(0, 600),
-          ...entry,
-        });
-      }
-    }
-  }
+  const earlierAnswers =
+    assignedRecord && ['prepare', 'execute'].includes(active.recordOperation)
+      ? earlierRecordAnswers(a.questions, assignedRecord.id)
+      : [];
   const source = active.sourceUrl ? db.sources(id).find((s) => s.url === active.sourceUrl) : null;
   const recipeInfo = source ? db.sourceRecipe(id, source.url) : null;
   const siteSearch = source ? (siteExtensionKind(source.url, a.templateId)?.search ?? null) : null;
@@ -429,6 +450,14 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
           },
         }
       : {}),
+    ...(heldRules.length
+      ? {
+          heldRules: {
+            rules: heldRules,
+            rule: 'assignedRecord does not state these required criteria, and the user chose to apply to such listings. Do not stop or ask because the listing does not mention them. Stop only when the listing or form explicitly states a requirement the saved facts contradict (blocker not_eligible), and answer every form question truthfully from the saved facts.',
+          },
+        }
+      : {}),
     // Verification is turned off: an uncertain outcome is sent again.
     ...(active.recordOperation === 'execute' &&
     assignedRecord?.status === 'uncertain' &&
@@ -443,7 +472,7 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
       ? {
           earlierAnswers: {
             answers: earlierAnswers,
-            rule: 'Answers the user gave for other records, newest first. Reuse every general fact about the user (gender, permits, languages, start date, notice period, hours, salary, contact details, past employers) even when this form words the question or its options differently: pick the option with the same meaning. Prefer the newest answer. An answer that tells you to fill the field yourself, in any language (instruction: true marks one given instead of the form), means: work it out from the saved facts and documents, here too, without asking again. Do not carry over a decision about another record (such as applying despite a requirement) or a text written for another company.',
+            rule: EARLIER_ANSWERS_RULE,
           },
         }
       : {}),

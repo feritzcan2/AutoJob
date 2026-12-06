@@ -631,6 +631,10 @@ export function automationResultsTable(
     const workspace = data.automation.id,
       entry = {status: read ? 'reading' : 'loading', at: result.updatedAt, value: null, error: ''};
     descriptions.set(result.id, entry);
+    if (read && detailId === result.id) {
+      renderKeys.delete(drawer);
+      renderDrawer();
+    }
     try {
       entry.value = await (read
         ? api.automationRecordDescriptionRead(workspace, result.id)
@@ -657,7 +661,10 @@ export function automationResultsTable(
       entry = descriptions.get(result.id);
     }
     const readButton = (label) => {
-      const read = button(label, () => loadDescription(result, true));
+      const read = button(label, () => {});
+      // Reading a listing can take long and has its own state, so it does not
+      // hold the shared busy lock that disables the workspace controls.
+      read.onclick = () => void loadDescription(result, true);
       read.disabled = entry.status === 'reading';
       return read;
     };

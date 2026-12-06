@@ -196,3 +196,110 @@ test('a page open past its turn returns unrun at once and keeps its site slot fo
   assert.ok(Date.now() - started >= 250, 'the open waits for its slot');
   assert.equal(slots, 1);
 });
+
+// Steps that record when they run and finish when the test releases them.
+const tracked = (browser) => {
+  const log = [],
+    open = new Set(),
+    releases = new Map();
+  let peak = 0;
+  const step = (label, info = {}) =>
+    browser.enqueue(
+      'workspace',
+      () =>
+        new Promise((resolve) => {
+          open.add(label);
+          peak = Math.max(peak, open.size);
+          log.push(`start ${label} with ${[...open].sort().join(',')}`);
+          releases.set(label, () => {
+            open.delete(label);
+            resolve(label);
+          });
+        }),
+      {info},
+    );
+  const release = async (label) => {
+    releases.get(label)();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  return {step, release, log, open, peak: () => peak};
+};
+const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test('steps on different tabs of different sites run at the same time', async () => {
+  const t = tracked(new BrowserTools('/unused'));
+  const steps = [
+    t.step('a', {tabId: 'A', site: 'a.test'}),
+    t.step('b', {tabId: 'B', site: 'b.test'}),
+  ];
+  await settled();
+  assert.deepEqual([...t.open].sort(), ['a', 'b']);
+  await t.release('a');
+  await t.release('b');
+  assert.deepEqual(await Promise.all(steps), ['a', 'b']);
+});
+
+test('a tab or a site runs one step at a time', async () => {
+  const t = tracked(new BrowserTools('/unused'));
+  const steps = [
+    t.step('tab 1', {tabId: 'A', site: 'a.test'}),
+    t.step('tab 2', {tabId: 'A', site: 'a.test'}),
+    t.step('site', {tabId: 'B', site: 'a.test'}),
+    t.step('other', {tabId: 'C', site: 'c.test'}),
+  ];
+  await settled();
+  assert.deepEqual([...t.open].sort(), ['other', 'tab 1']);
+  await t.release('tab 1');
+  assert.equal(t.open.size, 2, 'the next step of the tab or site starts, not both');
+  for (const label of [...t.open]) await t.release(label);
+  for (const label of [...t.open]) await t.release(label);
+  await Promise.all(steps);
+  assert.equal(t.peak(), 2);
+});
+
+test('a step that must run alone waits for running steps and holds back the steps behind it', async () => {
+  const t = tracked(new BrowserTools('/unused'));
+  const steps = [
+    t.step('a', {tabId: 'A', site: 'a.test'}),
+    t.step('open page'),
+    t.step('b', {tabId: 'B', site: 'b.test'}),
+  ];
+  await settled();
+  assert.deepEqual([...t.open], ['a']);
+  await t.release('a');
+  assert.deepEqual([...t.open], ['open page']);
+  await t.release('open page');
+  assert.deepEqual([...t.open], ['b']);
+  await t.release('b');
+  await Promise.all(steps);
+});
+
+test('at most three steps run at the same time', async () => {
+  const t = tracked(new BrowserTools('/unused'));
+  const steps = ['a', 'b', 'c', 'd'].map((id) => t.step(id, {tabId: id, site: `${id}.test`}));
+  await settled();
+  assert.deepEqual([...t.open].sort(), ['a', 'b', 'c']);
+  await t.release('b');
+  assert.deepEqual([...t.open].sort(), ['a', 'c', 'd']);
+  for (const id of ['a', 'c', 'd']) await t.release(id);
+  await Promise.all(steps);
+  assert.equal(t.peak(), 3);
+});
+
+// An agent's finish call ends the run inside its tool turn; the app's close
+// pass for the run's tabs still waits for the busy browser instead of being dropped.
+test('the close pass of a finished run waits for a busy browser past the agent turn', async () => {
+  const {browser, held, release} = holding(),
+    connection = {};
+  browser.clients.set('workspace', connection);
+  browser.connectedClient = async () => ({
+    closeFinishedAutomationRunTabs: async (runIds) => ({closed: runIds, retained: []}),
+  });
+  const closing = withBrowserTurn({queueUntil: Date.now() + 20}, () =>
+    browser.finishAutomationRun('workspace', {id: 'run', workerId: 'late'}, {closeTabs: true}),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  release();
+  await held;
+  assert.deepEqual(await closing, {closed: ['run'], retained: []});
+});

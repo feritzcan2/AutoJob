@@ -1,5 +1,5 @@
 import {batchScoring, taskHasRecord} from '../records/task-scope.mjs';
-import {judgeTab, closableRecordIds} from '../browser/tab-audit.mjs';
+import {judgeTab, closableRecordIds, closableRunIds} from '../browser/tab-audit.mjs';
 import {tabLogFile} from '../browser/tab-log.mjs';
 import {deleteRecords} from '../records/deletion.mjs';
 import {listingDescription, readListingDescription} from '../records/description.mjs';
@@ -213,15 +213,18 @@ export function registerAutomationServices({
   // Tabs of records whose work ended for good (skipped, marked applied,
   // deleted) also close when the close at that moment could not run: Chrome
   // was not connected, or the app restarted with those tabs restored. Tabs of
-  // a stopped application nothing picked up again close after a few hours.
+  // a stopped application nothing picked up again close after a few hours,
+  // and so do the tabs of a finished scan whose own close did not run.
   const closeEndedRecordTabs = async (id) => {
     const [workspace] = await browsers.tabAudit(id);
-    const recordIds = workspace?.connected ? closableRecordIds(workspace.tabs, tabLookup(id)) : [];
-    if (recordIds.length)
+    const lookup = tabLookup(id),
+      recordIds = workspace?.connected ? closableRecordIds(workspace.tabs, lookup) : [],
+      runIds = workspace?.connected ? closableRunIds(workspace.tabs, lookup) : [];
+    if (recordIds.length || runIds.length)
       await browsers.finishAutomationRun(
         id,
         {id: null, workerId: 'main'},
-        {closeTabs: true, keepForms: false, closeAll: true, runIds: [], recordIds},
+        {closeTabs: true, keepForms: false, closeAll: true, runIds, recordIds},
       );
   };
   browsers.onConnected = closeEndedRecordTabs;

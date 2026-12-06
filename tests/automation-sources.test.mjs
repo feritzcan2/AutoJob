@@ -233,6 +233,26 @@ test('a source waiting for an answer keeps its task tabs open', async (t) => {
   assert.equal(calls.at(-1).closeTabs, false);
 });
 
+test('a complete collector scan closes its tabs like any finished scan', async (t) => {
+  const calls = [],
+    {db, id, runtime, launches} = fixture(t, {
+      onRunFinished: (owner, run, options) => calls.push(options),
+    });
+  db.enable(id);
+  await runtime.tick();
+  await settle();
+  const scan = launches[0];
+  db.putRun({
+    ...db.run(scan.id),
+    collector: 'example',
+    scan: {complete: true, pendingUrls: [], reason: 'Reached the end', completion: 'end'},
+  });
+  runtime.report(id, scan.id, 'completed', 'All pages checked');
+  await runtime.finish(id, 'completed', 'All pages checked', scan.workerId);
+  assert.equal(calls.at(-1).closeTabs, true);
+  assert.ok(calls.at(-1).runIds.includes(scan.id));
+});
+
 test('stop source preserves progress, other workers and record operations, then waits for its interval', async (t) => {
   const {store, db, id, runtime, launches, advance} = fixture(t);
   db.save(id, {mode: 'observe'});

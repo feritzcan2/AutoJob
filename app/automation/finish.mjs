@@ -33,6 +33,11 @@ export function finishAutomationRun({
   const status = args.status;
   // Checked first: a refused finish must not leave questions or stops behind.
   let blocker = active.recordOperation ? recordBlocker(status, args.blocker) : null;
+  // The user is asked to solve a CAPTCHA only while the page shows one.
+  if (blocker?.category === 'verification' && verification?.state === 'cleared')
+    throw Error(
+      'The latest page reading shows the verification check as passed. Do not ask the user to solve it: observe the tab again and continue the form. If a step still fails, report that step as the blocker.',
+    );
   if (collecting && status === 'completed' && !active.scan?.complete)
     throw Error(
       'CLI pages and the Jev/agent review are not finished; continue with collect_source_page.',

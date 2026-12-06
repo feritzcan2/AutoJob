@@ -75,8 +75,9 @@
     }
     // A select combobox: a read-only, often transparent input, or an empty
     // search input, over a box that shows the choice as text beside it, or a
-    // placeholder while nothing is chosen.
-    if(!(e.readOnly||!e.value)||!(e.hasAttribute('aria-controls')||e.hasAttribute('aria-owns')))return null;
+    // placeholder while nothing is chosen. Some link their list only while
+    // it is open; a closed one still states aria-expanded.
+    if(!(e.readOnly||!e.value)||!(e.hasAttribute('aria-controls')||e.hasAttribute('aria-owns')||e.hasAttribute('aria-expanded')))return null;
     const row=e.getBoundingClientRect();
     // Labels, buttons and links in the box are never the choice; next to an
     // editable input only text on the input's own row is.
@@ -119,7 +120,9 @@
   cache.target=e=>{
     if (!cache.scrollTarget(e)) return null;
     if (e.tagName==='INPUT' && ['checkbox','radio'].includes(e.type)) {
-      if (inView(e)){const r=e.getBoundingClientRect(),hit=hitAt(r.x+r.width/2,r.y+r.height/2);if(contains(e,hit)||drawnByName(e,hit))return e;}
+      // A visually hidden 1px input still marks where the box it names is drawn.
+      const r=e.getBoundingClientRect(),shown=r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;
+      if (inView(e) || visible(e) && shown){const hit=hitAt(r.x+r.width/2,r.y+r.height/2);if(inView(e)&&contains(e,hit)||drawnByName(e,hit))return e;}
       return labelsFor(e).find(inView) || null;
     }
     return cache.scrollTarget(e);
@@ -376,8 +379,10 @@
       // unless the field's hidden store says nothing is chosen.
       const shown=caption(e),marked=options.filter(o=>o.selected).map(o=>o.label);
       const selectedLabels=marked.length?marked:shown&&storedValue(e,lists)!==''?[shown]:[];
+      // A closed popup may stay rendered as an empty list; only one that shows
+      // options (or a trigger that says so) is open.
       return {association:'popup',editable:false,searchable:true,search:search?identity(search):null,value:shown,selectedLabels,
-        expanded:e.getAttribute('aria-expanded')==='true'||lists.some(visible),options};
+        expanded:e.getAttribute('aria-expanded')==='true'||options.length>0,options};
     }
     const pick=cache.buttonList(e);
     if(pick){

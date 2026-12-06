@@ -56,6 +56,9 @@ export async function verificationEvidence(page, slot) {
           'A visible verification checkbox inside Turnstile. Verify with a single click first.',
       });
     const evidence = captchaEvidence(detection);
+    // A form's widget that cannot be read yet (an invisible reCAPTCHA often
+    // never shows a frame) does not gate filling; the submit response decides.
+    if (evidence?.state === 'checking') return formFirst(page, slot, evidence);
     if (evidence) return evidence;
     if (
       detection.state === 'none' &&
@@ -162,7 +165,7 @@ export function updateVerification(slot, evidence, now = Date.now()) {
     state.nextAction = 'fill_form_first';
     state.message = state.checkbox
       ? 'This verification checkbox belongs to the form. Fill and check every other field first; do not ask the user about the verification yet. Click the checkbox once only as the last step before submit.'
-      : 'The form verification widget is no longer visible. Keep filling the form; do not ask the user about the verification. Submit once when the form is complete and read the site response.';
+      : 'The form verification widget is not readable yet or no longer visible. Keep filling the form; do not ask the user about the verification. Submit once when the form is complete and read the site response.';
     slot.verification = state;
     return state;
   }

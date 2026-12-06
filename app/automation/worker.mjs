@@ -52,6 +52,7 @@ import {
 import {recordToolGuard} from '../records/tool-guard.mjs';
 import {
   isSubmitLabel,
+  buttonSized,
   SUBMIT_SCREENSHOT_NOTE,
   clickTargetLabel,
   classifySubmission,
@@ -59,7 +60,12 @@ import {
   submissionGuidance,
   handoffGuidance,
 } from '../records/submission.mjs';
-import {automationTaskContext, conversationContextVersion} from './task-context.mjs';
+import {
+  automationTaskContext,
+  conversationContextVersion,
+  earlierRecordAnswers,
+  EARLIER_ANSWERS_RULE,
+} from './task-context.mjs';
 import {automationRunHistory} from './continuation.mjs';
 import {
   automationProtocol,
@@ -69,7 +75,12 @@ import {
 import {SCORING_INSTRUCTIONS} from '../scoring/policy.mjs';
 import {readBrowserEvidence} from '../browser/evidence-read.mjs';
 import {JevExecution} from '../jev/execution.mjs';
-import {asksForLogin, validateLoginQuestion, LOGGED_IN_FIELD} from './login-question.mjs';
+import {
+  asksForLogin,
+  asksForCredentials,
+  validateLoginQuestion,
+  LOGGED_IN_FIELD,
+} from './login-question.mjs';
 import {workspaceDirectory} from '../workspaces/paths.mjs';
 import {AUTOMATION_INSTRUCTIONS, webAgentProfile} from '../agents/automation-profiles.mjs';
 import {
@@ -165,6 +176,30 @@ const samePath = (a, b) => {
     return false;
   }
 };
+// The most specific part of a listing address: its last path segment, or the
+// longest query value when the path is generic. Short segments are no identity.
+const listingIdentifier = (address) => {
+  try {
+    const u = new URL(address),
+      parts = [
+        decodeURIComponent(u.pathname.split('/').filter(Boolean).at(-1) ?? ''),
+        ...[...u.searchParams.values()],
+      ].sort((x, y) => y.length - x.length);
+    const best = parts[0]?.toLowerCase() ?? '';
+    return best.length >= 6 ? best : null;
+  } catch {
+    return null;
+  }
+};
+// A login or consent step usually carries the listing address in its own
+// address (a return parameter); such a page is no proof the listing is gone.
+const landingNames = (address, identifier) => {
+  try {
+    return decodeURIComponent(address).toLowerCase().includes(identifier);
+  } catch {
+    return address.toLowerCase().includes(identifier);
+  }
+};
 const TRIAL_SCAN_PAGE_LIMIT = 2;
 // Pages a card collector opens in the user's (logged-in) browser: 12-20 s
 // apart, about a person reading postings, and at most 120 an hour per site,
@@ -227,6 +262,9 @@ export function automationWorkflow({
   const id = run.automationId,
     snapshots = new BrowserSnapshot(),
     context = new AutomationContext();
+  // When this agent last received the user's answers to other records: the
+  // context it read, or a refused question that showed the newer ones.
+  let answersSeenAt = run.startedAt ?? -Infinity;
   const collecting = Boolean(collectorRun(db.get(id), run));
   // Read once per run: changing the setting restarts the worker with new tools.
   const decideByAgent = agentDecides(db.get(id).agentSettings);
@@ -382,6 +420,34 @@ export function automationWorkflow({
   // page is then not read a second time.
   const actionReading = (response) =>
     response?.jevPage?.observationMode === 'document' ? response : undefined;
+  // Opening the assigned record's own address landed on another page of the
+  // same site that no longer carries the listing's identifier (a removed
+  // posting sent to the general board). Two such loads in this task prove the
+  // listing is gone even when that page says nothing about it.
+  const listingRedirect = (requested, page) => {
+    const active = db.run(run.id);
+    if (active.recordOperation !== 'execute' || !active.recordId || page.readiness?.loading)
+      return null;
+    const item = db.result(id, active.recordId);
+    if (!item?.url || !page.url || !samePath(requested, item.url) || samePath(page.url, item.url))
+      return null;
+    const goneFrom = listingIdentifier(item.url);
+    if (!goneFrom || !sameSite(item.url, page.url) || landingNames(page.url, goneFrom)) return null;
+    if (snapshots.current && asksForCredentials(snapshots.current)) return null;
+    const redirects = [...(active.listingRedirects ?? []), {url: page.url, at: db.now()}];
+    db.putRun({...active, listingRedirects: redirects});
+    return redirects.length >= 2
+      ? {
+          url: page.url,
+          count: redirects.length,
+          next: 'The listing address sent you to this other page again, so the listing is gone. Unless a submission was already started, call record_automation_outcome with status=closed; evidence may be your own short note, since the app recorded both redirects.',
+        }
+      : {
+          url: page.url,
+          count: 1,
+          next: 'The listing address opened another page of the site that does not show this listing. Open the listing address once more with browser_open; if it lands here again, the listing is gone.',
+        };
+  };
   const inspect = async ({research = false, response: provided, jev = false} = {}) => {
     snapshots.invalidate();
     const response =
@@ -1548,6 +1614,25 @@ export function automationWorkflow({
             checkedAt: db.now(),
           };
         }
+        // Applications run in parallel: the user may have answered another
+        // record's question after this context was built. Show those answers
+        // once instead of asking the user the same facts again.
+        if (
+          !accessCheck &&
+          active.recordId &&
+          ['prepare', 'execute'].includes(active.recordOperation)
+        ) {
+          const newer = earlierRecordAnswers(a.questions, args.recordId ?? active.recordId, {
+            answeredAfter: answersSeenAt,
+          });
+          answersSeenAt = db.now();
+          if (newer.length)
+            return {
+              asked: false,
+              newerAnswers: {answers: newer, rule: EARLIER_ANSWERS_RULE},
+              next: 'Nothing was asked. The user answered questions for other records after your context was read. Fill the form with these answers, then ask only what is still missing.',
+            };
+        }
         result = db.askQuestion(
           id,
           {
@@ -1559,6 +1644,11 @@ export function automationWorkflow({
           },
           {runId: run.id},
         );
+        // A required fact the form still lacks means its submit has not been
+        // clicked: a reservation held without a submit click sent nothing.
+        const asking = db.run(run.id);
+        if (asking.actionId && !asking.submission && !asking.awaitingAnswer)
+          db.putRun({...asking, awaitingAnswer: {at: db.now()}});
         break;
       }
       case 'read_automation_context_part':
@@ -1731,6 +1821,7 @@ export function automationWorkflow({
         break;
       }
       case 'get_automation_context': {
+        answersSeenAt = db.now();
         const value = scanToolOutput(automationTaskContext(db, id, active, args), {summary: true});
         // Source tasks keep the short Jev profile current (save_jev_profile).
         if (sourceTask && !args.section && !decideByAgent) {
@@ -1844,7 +1935,9 @@ export function automationWorkflow({
           throw Error('itemId is required: this task has no single assigned record');
         if (!args.url) throw Error('Observe the results page in the browser first');
         if (args.status === 'closed' || args.status === 'applied') {
-          result = db.closeRecord(id, run.id, args.itemId, args, snapshots.current);
+          result = db.closeRecord(id, run.id, args.itemId, args, snapshots.current, {
+            redirects: active.recordId === args.itemId ? db.run(run.id).listingRedirects : null,
+          });
           break;
         }
         result = db.resolve(id, run.id, args.itemId, args);
@@ -1870,6 +1963,8 @@ export function automationWorkflow({
           result = await recheckPage(result.url);
         const handoff = noteHandoff(beforeUrl);
         if (handoff) result.handoff = handoff;
+        const redirect = listingRedirect(url, result);
+        if (redirect) result.listingRedirect = redirect;
         break;
       }
       case 'browser_tabs':
@@ -1915,7 +2010,9 @@ export function automationWorkflow({
           result.fields?.some((field) => field.required) || result.uploads?.length
             ? {
                 url: result.url,
-                labels: new Set((result.submitControls ?? []).map((c) => spaced(c.label))),
+                labels: new Set(
+                  (result.submitControls ?? []).map((c) => spaced(c.label)).filter(buttonSized),
+                ),
               }
             : null;
         let coverFields = active.recordOperation === 'execute' ? coverLetterFields(result) : [];
@@ -2204,7 +2301,16 @@ export function automationWorkflow({
         if (response.siteWait && active.recordId)
           result.siteWaitGuidance =
             'This site asked to slow down, so the step was not executed. Do not retry it now. Call finish_automation_run with status=blocked; the app resumes this record after the wait from the same tab.';
-        if (submitClick && !contactTask) {
+        // A submit click Jev did not send (the button moved or changed before
+        // the press) submitted nothing: it is no attempt, and the agent clicks
+        // the button again from this observation.
+        if (submitClick && !contactTask && response.action?.executed === false)
+          result.submission = {
+            outcome: 'not_sent',
+            label: submitLabel,
+            guidance: `The click on ${JSON.stringify(submitLabel)} was not sent (${response.action.message ?? response.action.status}); nothing was submitted. Click the same button once more with its targetId from this observation.`,
+          };
+        else if (submitClick && !contactTask) {
           let outcome = classifySubmission(snapshots.current?.text ?? '', beforeSubmit);
           // A confirmation often renders a moment after the click: look twice more.
           for (

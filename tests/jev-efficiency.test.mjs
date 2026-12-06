@@ -345,3 +345,47 @@ test('compact wire state works without prior maps, removes old IDs, and preserve
   assert.equal(recovery.text, longText);
   assert.ok(JSON.stringify(wire).length < JSON.stringify(page).length * 0.1);
 });
+
+import {JevBrowser} from '../app/jev/browser.mjs';
+test('a consent box reading "By submitting this form" is clicked before the form verification; the submit waits for it', async () => {
+  const browser = {timed: async () => false, observe: async () => ({})},
+    slot = {
+      verification: {state: 'required', checkbox: true, formFirst: true, message: 'Fill first'},
+      page: {url: () => 'https://example.test/jobs/1'},
+    };
+  const click = (label, role) =>
+    JevBrowser.prototype.execute.call(browser, slot, {
+      action: {kind: 'click', label, role},
+      observed: {},
+      operation: 'CLICK',
+    });
+  const consent = await click(
+    'By submitting this form, you agree to the storage of your information. *',
+    'checkbox',
+  );
+  assert.equal(consent.status, 'stale', 'the consent click reaches the page check');
+  const submit = await click('Submit application', 'button');
+  assert.equal(submit.status, 'verification_handoff');
+  assert.equal(submit.nextAction, 'try_supported_visible_control');
+});
+
+import {verificationEvidence} from '../app/jev/verification.mjs';
+test('a form verification that cannot be read yet leaves the form fillable instead of handing off', async () => {
+  // The captcha reader fails (as with an invisible widget that shows no frame);
+  // the page has fillable fields.
+  const page = {
+    evaluate: async (fn) => {
+      if (String(fn).includes('timeOrigin')) throw Error('not readable');
+      return true;
+    },
+    frames: () => [],
+    url: () => 'https://jobs.example/apply',
+  };
+  const slot = {page};
+  const evidence = await verificationEvidence(page, slot);
+  assert.equal(evidence.state, 'checking');
+  assert.equal(evidence.formFirst, true);
+  const state = updateVerification(slot, evidence, 0);
+  assert.equal(state.nextAction, 'fill_form_first');
+  assert.equal(updateVerification(slot, evidence, 600000).handoff, false);
+});

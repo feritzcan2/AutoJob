@@ -46,6 +46,28 @@ export function installFormSemantics() {
       .split(/\s+/)
       .map((id) => e.getRootNode().getElementById?.(id) || document.getElementById(id));
   const refs = (e, key) => refNodes(e, key).map(labelText).join(' ');
+  // Its own labels, and a label whose for= names a wrapper that holds this
+  // control alone (a custom dropdown component labelled by its host's id).
+  const wrapperLabels = (p) =>
+    p.id
+      ? [...p.getRootNode().querySelectorAll('label[for]')].filter((l) => l.htmlFor === p.id)
+      : [];
+  // The labelled wrapper of a control without labels of its own.
+  const labelledHost = (e) => {
+    if (e.labels?.length) return null;
+    for (let p = e.parentElement, depth = 0; p && depth < 4; p = p.parentElement, depth++) {
+      if (p.matches('form,body,label')) break;
+      if (p.querySelectorAll(controls).length !== 1) break;
+      if (wrapperLabels(p).length) return p;
+    }
+    return null;
+  };
+  const labelsOf = (e) => {
+    const own = [...(e.labels ?? [])];
+    if (own.length) return own;
+    const host = labelledHost(e);
+    return host ? wrapperLabels(host) : [];
+  };
   // Many forms draw the required asterisk with CSS (label::after { content: "*" }).
   const starred = (e) =>
     !!e &&
@@ -77,7 +99,7 @@ export function installFormSemantics() {
       [
         refs(e, 'aria-labelledby'),
         e.getAttribute('aria-label'),
-        [...(e.labels ?? [])].map(labelText).join(' '),
+        labelsOf(e).map(labelText).join(' '),
       ].find((s) => clean(s) && !answerOnly(s)) ?? '',
     );
     const choice =
@@ -87,7 +109,14 @@ export function installFormSemantics() {
       questionNode = null,
       container = null,
       help = clean(refs(e, 'aria-describedby'));
-    for (let p = e.parentElement, depth = 0; p && depth < 5; p = p.parentElement, depth++) {
+    // Text inside a labelled component (its placeholder, its chosen value) is
+    // the field's answer, never its question: the question lies outside it.
+    const host = labelledHost(e);
+    for (
+      let p = (host ?? e).parentElement, depth = 0;
+      p && depth < 5;
+      p = p.parentElement, depth++
+    ) {
       if (p.matches('form,body,dialog,[role="dialog"]')) break;
       const peers = [...p.querySelectorAll(controls)].filter(shown);
       const sameGroup =
@@ -160,7 +189,7 @@ export function installFormSemantics() {
       e.required ||
       e.getAttribute('aria-required') === 'true' ||
       /\*/.test(`${label} ${question}`) ||
-      [...refNodes(e, 'aria-labelledby'), ...(e.labels ?? []), questionNode].some(starred)
+      [...refNodes(e, 'aria-labelledby'), ...labelsOf(e), questionNode].some(starred)
         ? true
         : e.getAttribute('aria-required') === 'false' ||
             /\boptional\b|isteğe bağlı/i.test(`${label} ${question}`)
@@ -178,7 +207,7 @@ export function installFormSemantics() {
       container,
       sources: [
         ...refNodes(e, 'aria-labelledby'),
-        ...(e.labels ?? []),
+        ...labelsOf(e),
         questionNode,
         trailingNode,
         e.hasAttribute('aria-label') ? e : null,

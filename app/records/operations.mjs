@@ -7,7 +7,7 @@ import {workerKey} from '../automation/worker-key.mjs';
 import {boundedText} from '../templates/catalog.mjs';
 import {autoApplyThreshold} from '../scoring/thresholds.mjs';
 import {queueAutomaticContacts} from '../automation/contacts.mjs';
-import {autoContactsMode} from './operation-definitions.mjs';
+import {autoContactsMode, autoApplyUnverified} from './operation-definitions.mjs';
 
 const live = ['pending', 'running', 'reported', 'paused'];
 const automaticRecordScanInterval = 10_000;
@@ -99,7 +99,9 @@ export function recordOperationError(
     if (!item.assessment) return 'Score it first for an automatic application';
     if (savedBeforeAutoApply(a, item))
       return 'Saved before Find and apply was turned on; apply it yourself';
-    const error = automaticAssessmentError(item.assessment, autoApplyThreshold(a.criteria));
+    const error = automaticAssessmentError(item.assessment, autoApplyThreshold(a.criteria), {
+      allowUnverified: autoApplyUnverified(a.criteria),
+    });
     if (error) return error;
   }
   void digest;

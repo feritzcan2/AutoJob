@@ -31,7 +31,14 @@ export function uploadDetails(e) {
         n.getAttribute('aria-controls').split(/\s+/).includes(e.id),
       )
     : [];
-  let localTrigger = false;
+  // A drop zone drawn by its box with the input laid over it fully transparent:
+  // the input itself has the box's size and takes the click.
+  const sized = (n) => n.getBoundingClientRect().width > 1 && n.getBoundingClientRect().height > 1;
+  let localTrigger =
+    e.checkVisibility({checkVisibilityCSS: true}) &&
+    sized(e) &&
+    Boolean(e.parentElement) &&
+    rendered(e.parentElement);
   for (
     let p = e.parentElement, depth = 0;
     p && depth < 4 && !p.matches('form,body');

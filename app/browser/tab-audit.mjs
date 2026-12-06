@@ -5,6 +5,10 @@
 //   stale - kept on purpose, but no queued work will ever close it
 const FORM_WAITING = ['prepared', 'executing', 'uncertain'];
 const FINAL_RECORD = ['completed', 'dismissed'];
+// An application that stopped because the user is not eligible or the
+// listing is gone needs no page; a retry opens the listing again.
+const ENDED_BLOCKERS = ['not_eligible', 'listing_closed'];
+const endedRun = (run) => ENDED_BLOCKERS.includes(run?.blocker?.category);
 
 /**
  * @param {any} tab one entry of BrowserTools.tabAudit()
@@ -38,6 +42,7 @@ export function judgeTab(tab, lookup) {
   if (record) {
     if (FORM_WAITING.includes(record.status)) return verdict('keep', `record_${record.status}`);
     if (lookup.openTask(run)) return verdict('keep', 'record_task_open');
+    if (endedRun(run)) return verdict('leak', `record_${run.blocker.category}`);
     return verdict(
       run.status === 'completed' ? 'leak' : 'stale',
       `record_${record.status}_run_${run.status}`,
@@ -86,10 +91,26 @@ export function closableRecordIds(tabs, lookup, now = Date.now()) {
       run &&
       !FORM_WAITING.includes(record.status) &&
       !lookup.openTask(run) &&
-      now - (run.finishedAt ?? now) >= STALE_RECORD_TAB_MS
+      (endedRun(run) || now - (run.finishedAt ?? now) >= STALE_RECORD_TAB_MS)
     )
       closable.add(recordId);
     else held.add(recordId);
+  }
+  return [...closable].filter((id) => !held.has(id));
+}
+
+// Runs without a record whose every open tab a close rule should already have
+// closed: a finished scan or trial whose close did not run (a restart restored
+// its tabs, or Chrome was away when it ended).
+export function closableRunIds(tabs, lookup) {
+  const closable = new Set(),
+    held = new Set();
+  for (const tab of tabs) {
+    if (tab.role !== 'task' || !tab.runId || tab.runId === 'user') continue;
+    const run = lookup.run(tab.runId);
+    if (tab.recordId ?? run?.recordId) continue;
+    if (judgeTab(tab, lookup).verdict === 'leak') closable.add(tab.runId);
+    else held.add(tab.runId);
   }
   return [...closable].filter((id) => !held.has(id));
 }

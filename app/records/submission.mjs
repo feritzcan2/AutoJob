@@ -12,7 +12,12 @@ const NOT_SUBMIT = /\b(cancel|back|previous|zurück|abbrechen|iptal|geri|search|
 const CONFIRMED =
   /thank you for (?:applying|your application|submitting)|application (?:has been |was )?(?:submitted|received|sent)|(?:we|we've|we have) received your application|successfully (?:submitted|applied|sent)|your application is submitted|bewerbung (?:wurde |ist )?(?:erfolgreich )?(?:gesendet|abgeschickt|eingegangen|übermittelt|abgesendet)|vielen dank für (?:ihre|deine) bewerbung|başvuru(?:nuz|n)? (?:alındı|gönderildi|iletildi|tamamlandı)|candidature (?:envoyée|a été envoyée)|solicitud enviada/i;
 const FAILED =
-  /error (?:submitting|sending)|submission (?:failed|error)|failed to (?:submit|send)|could not (?:be )?(?:submit|submitted|send|sent)|unable to submit|something went wrong|schiefgelaufen|fehler beim (?:senden|absenden|übermitteln)|konnte nicht (?:gesendet|übermittelt) werden|gönderilemedi|bir hata oluştu|gönderim başarısız/i;
+  /error (?:submitting|sending)|submission (?:failed|error)|failed to (?:submit|send)|(?:could not|couldn['’]t) (?:be )?(?:submit|submitted|send|sent)|unable to submit|something went wrong|schiefgelaufen|fehler beim (?:senden|absenden|übermitteln)|konnte nicht (?:gesendet|übermittelt) werden|gönderilemedi|bir hata oluştu|gönderim başarısız/i;
+// The site refused a second application for the same role: nothing new was
+// sent, and the earlier application stands. Checked before a confirmation,
+// since such a notice often opens with "Thank you for your application".
+const ALREADY =
+  /(?:has not been|was not|wasn't|have not been|could not be) submitted (?:as|because|since) you (?:have )?already|already (?:submitted an application|applied (?:for|to) this)|bereits (?:auf diese stelle )?beworben|bereits eine bewerbung (?:für|auf)|zaten başvur/i;
 // The site refused the form because the email already belongs to an account
 // and asks the user to sign in: nothing was sent.
 const ACCOUNT =
@@ -20,9 +25,18 @@ const ACCOUNT =
 const VALIDATION =
   /\b(?:is required|required field|this field is required|please (?:fill|complete|enter|select|upload|provide)|pflichtfeld|bitte (?:ausfüllen|auswählen|eingeben)|zorunlu alan|lütfen (?:doldurun|seçin|girin))\b/i;
 
+// "Submit application for Senior Software Engineer" is a button name; a
+// longer one is the text of a question (a radio group or option rendered as a
+// button), whatever words it contains.
+export const SUBMIT_LABEL_WORDS = 10;
+export const buttonSized = (label) =>
+  String(label ?? '')
+    .trim()
+    .split(/\s+/).length <= SUBMIT_LABEL_WORDS;
+
 export function isSubmitLabel(label) {
   const text = String(label ?? '').trim();
-  return Boolean(text) && SUBMIT_LABEL.test(text) && !NOT_SUBMIT.test(text);
+  return Boolean(text) && buttonSized(text) && SUBMIT_LABEL.test(text) && !NOT_SUBMIT.test(text);
 }
 
 // The worker snapshot text is "Page URL: …\n<page JSON>" with clickTargets.
@@ -80,6 +94,7 @@ export function classifySubmission(text, before = '') {
     formGone = Boolean(beforeFields && afterFields === 0);
   /** @type {[string, RegExp][]} */
   const patterns = [
+    ['already', ALREADY],
     ['confirmed', CONFIRMED],
     ['account', ACCOUNT],
     ['error', FAILED],
@@ -99,15 +114,21 @@ export function handoffGuidance(url) {
   return `This click opened ${new URL(url).host}, another site: it handed the application over and did not submit it. Your reservation still holds. Continue the application on this page: call browser_inspect_form, fill the form, then click its final submit button once. If this page says the listing is no longer available or not found, read it once more and call record_automation_outcome with status=closed and that exact sentence as evidence.`;
 }
 
-// Nothing was sent: the last submit click only brought a field error, or the
-// run handed the application to another site after its last submit click
-// (none, or one the site reported as failed).
+// Nothing was sent: the last submit click only brought a field error, the run
+// asked the user for a missing form fact before any submit click, or it
+// handed the application to another site after its last submit click (none,
+// or one the site reported as failed).
 export function submissionUnsent(run) {
   const last = run.submission;
   // The site's refusal for an existing account often shows in a dialog that
   // covers the form; the refusal itself says nothing was sent.
-  if (last?.outcome === 'account' || (last?.outcome === 'validation' && !last.formGone))
+  if (
+    ['account', 'already'].includes(last?.outcome) ||
+    (last?.outcome === 'validation' && !last.formGone)
+  )
     return true;
+  // A question about a required field asked before any submit click.
+  if (!last && run.awaitingAnswer) return true;
   if (!run.handoff) return false;
   return !last || (last.outcome === 'error' && run.handoff.at > last.at);
 }
@@ -130,6 +151,10 @@ export function assertSubmitAllowed(run, label) {
       `${name} may be a submit button. Call reserve_automation_action first, then click this button once.`,
     );
   const previous = run.submission;
+  if (previous?.outcome === 'already')
+    throw Error(
+      `${name} was refused: the site says you already applied for this role. Do not click it again; record status=applied with that sentence.`,
+    );
   if (previous?.outcome === 'account' && !run.handoff)
     throw Error(
       `${name} was refused: the site has an account for this email and asks to sign in. Do not click it again. Finish blocked with blocker category needs_login; the user signs in on the open tab and the record is sent again.`,
@@ -153,6 +178,8 @@ export function submissionGuidance(submission) {
       return 'The page shows a confirmation. Call record_automation_outcome with status=completed and this quote as evidence.';
     case 'error':
       return 'The site reported a submission error. Do not click this submit again. If the page offers to continue the application on another site (the employer website), follow that link and apply there: nothing was sent, and the form there takes the final submit. Otherwise call record_automation_outcome with status=uncertain and this quote as evidence; the app reports a technical error and the record can be sent again.';
+    case 'already':
+      return 'The site refused this application because you already applied for this role. Nothing new was sent. Do not click submit again. Call record_automation_outcome with status=applied and this quote as evidence, then finish completed.';
     case 'account':
       return 'The site refused the form: an account with this email already exists and it asks to sign in. Nothing was sent. Do not click submit again and do not record an outcome. Finish blocked with blocker category needs_login and this quote as the reason; the user signs in on the open tab and the record is sent again.';
     case 'validation':

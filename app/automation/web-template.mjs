@@ -219,7 +219,6 @@ export class WebTasks extends TaskRuns {
           if (!isConversation(run)) db.pause(id, 'blocked');
         },
         afterFinish: async (id, runId) => {
-          if (db.run(runId).collector) return;
           const run = db.run(runId),
             unanswered = (db.get(id).questions ?? []).filter((q) => q.answer == null),
             pending = unanswered.some((q) => q.taskId === run.taskId);
@@ -231,11 +230,13 @@ export class WebTasks extends TaskRuns {
             : run.kind === 'trial' ||
               batchScoring(run) ||
               Boolean(run.sourceUrl && run.scan?.complete && run.scan.completion !== 'user_stop');
-          // A record the user is not eligible for needs no page either; a retry
-          // opens the listing again.
+          // A record the user is not eligible for, or whose listing is gone,
+          // needs no page either; a retry opens the listing again.
           const notEligible =
             Boolean(record && run.taskId) &&
-            db.store.workspaces.tasks.get(id, run.taskId)?.blocker?.category === 'not_eligible';
+            ['not_eligible', 'listing_closed'].includes(
+              db.store.workspaces.tasks.get(id, run.taskId)?.blocker?.category,
+            );
           const closeTabs = !pending && ((run.status === 'completed' && finished) || notEligible),
             scope = run.recordId ?? (batchScoring(run) ? null : run.sourceUrl);
           // Earlier interrupted or blocked turns of the same record/source may have

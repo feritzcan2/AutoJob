@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {judgeTab, closableRecordIds, STALE_RECORD_TAB_MS} from '../app/browser/tab-audit.mjs';
+import {
+  judgeTab,
+  closableRecordIds,
+  closableRunIds,
+  STALE_RECORD_TAB_MS,
+} from '../app/browser/tab-audit.mjs';
 import {configureTabLog, logTab, shortUrl, tabLogFile} from '../app/browser/tab-log.mjs';
 
 const lookup = (runs = {}, records = {}, extra = {}) => ({
@@ -153,4 +158,64 @@ test('a verification check stops holding a tab once its record is completed', ()
   assert.equal(judgeTab(checked, lookup(runs, {x: {status: 'found'}})).reason, 'verification');
   assert.deepEqual(closableRecordIds([checked], lookup(runs, {x: {status: 'completed'}})), ['x']);
   assert.deepEqual(closableRecordIds([checked], lookup(runs, {x: {status: 'found'}})), []);
+});
+
+test('tabs of a finished scan whose own close did not run close with the sweep', () => {
+  const source = 'https://jobs.example/';
+  const runs = {
+    done: {id: 'done', status: 'completed', sourceUrl: source, scan: {complete: true}},
+    paused: {id: 'paused', status: 'interrupted', sourceUrl: source},
+    live: {id: 'live', status: 'running', sourceUrl: source},
+    apply: {id: 'apply', status: 'completed', recordId: 'x'},
+  };
+  const tabs = [
+    tab({tabId: '1', runId: 'done'}),
+    tab({tabId: '2', runId: 'done'}),
+    tab({tabId: '3', runId: 'paused'}),
+    tab({tabId: '4', runId: 'live'}),
+    tab({tabId: '5', runId: 'apply'}),
+    tab({tabId: '6', role: 'home', runId: 'done'}),
+  ];
+  assert.deepEqual(closableRunIds(tabs, lookup(runs, {x: {status: 'completed'}})), ['done']);
+  // A finished scan's tab an answer still needs keeps the run's other tabs too.
+  assert.deepEqual(
+    closableRunIds(tabs, lookup(runs, {}, {waiting: (run, tabId) => tabId === '2'})),
+    [],
+  );
+});
+
+test('an application stopped as not eligible or a closed listing closes its tabs without waiting', () => {
+  const now = 10 * STALE_RECORD_TAB_MS;
+  const runs = {
+    excluded: {
+      id: 'excluded',
+      status: 'blocked',
+      recordId: 'a',
+      finishedAt: now,
+      blocker: {category: 'not_eligible'},
+    },
+    gone: {
+      id: 'gone',
+      status: 'blocked',
+      recordId: 'b',
+      finishedAt: now,
+      blocker: {category: 'listing_closed'},
+    },
+    login: {
+      id: 'login',
+      status: 'blocked',
+      recordId: 'c',
+      finishedAt: now,
+      blocker: {category: 'needs_login'},
+    },
+  };
+  const records = {a: {status: 'found'}, b: {status: 'found'}, c: {status: 'found'}};
+  const tabs = [
+    tab({tabId: '1', runId: 'excluded'}),
+    tab({tabId: '2', runId: 'gone'}),
+    tab({tabId: '3', runId: 'login'}),
+  ];
+  assert.deepEqual(closableRecordIds(tabs, lookup(runs, records), now), ['a', 'b']);
+  assert.equal(judgeTab(tabs[0], lookup(runs, records)).reason, 'record_not_eligible');
+  assert.equal(judgeTab(tabs[2], lookup(runs, records)).verdict, 'stale');
 });

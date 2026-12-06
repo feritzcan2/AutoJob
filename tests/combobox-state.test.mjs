@@ -188,6 +188,90 @@ test('a choice the field does not show is verified by reopening its list', async
   assert.equal(result.selection.verified, true);
 });
 
+// An earlier submit marked the field invalid; the site clears that mark only
+// on the next submit, so the chosen option alone proves the selection.
+test('a choice on a field an earlier submit marked invalid is verified by its selected option', async (t) => {
+  const browser = await launch(t);
+  if (!browser) return t.skip('Chrome is not available');
+  const page = await browser.newPage();
+  // The input stays empty after a choice; only the reopened list marks it
+  // (aria-checked) as chosen.
+  await page.setContent(`
+    <form>
+      <label for=code>Country phone code</label>
+      <div style="position:relative">
+        <input id=code type=text role=combobox aria-invalid=true aria-controls=codes aria-expanded=false>
+        <div id=codes role=listbox hidden style="position:absolute;top:100%;left:0;background:#fff">
+          <div role=option aria-checked=false>Deutschland (+49)</div>
+          <div role=option aria-checked=false>Österreich (+43)</div>
+        </div>
+      </div>
+      <label for=other>Other</label><input id=other>
+    </form>
+    <script>
+      const input = document.getElementById('code'), list = document.getElementById('codes');
+      const show = (open) => { list.hidden = !open; input.setAttribute('aria-expanded', String(open)); };
+      input.addEventListener('mousedown', () => show(true));
+      input.addEventListener('keydown', (e) => e.key === 'Escape' && show(false));
+      for (const o of list.children)
+        o.addEventListener('click', () => {
+          for (const n of list.children) n.setAttribute('aria-checked', String(n === o));
+          input.value = '';
+          show(false);
+        });
+    </script>`);
+  const {slot} = await observe(page, /phone code/);
+  const result = await selectAutocomplete(
+    slot,
+    {controlId: 'c1', option: 'Deutschland (+49)'},
+    'o',
+    reader,
+  );
+  assert.equal(result.status, 'ready', result.message);
+  assert.equal(result.selection.verified, true);
+});
+
+test('a field an earlier submit marked invalid stays unverified when no option is selected', async (t) => {
+  const browser = await launch(t);
+  if (!browser) return t.skip('Chrome is not available');
+  const page = await browser.newPage();
+  // The input stays empty after a choice; only the reopened list marks it
+  // (aria-checked) as chosen.
+  await page.setContent(`
+    <form>
+      <label for=code>Country phone code</label>
+      <div style="position:relative">
+        <input id=code type=text role=combobox aria-invalid=true aria-controls=codes aria-expanded=false>
+        <div id=codes role=listbox hidden style="position:absolute;top:100%;left:0;background:#fff">
+          <div role=option aria-checked=false>Deutschland (+49)</div>
+          <div role=option aria-checked=false>Österreich (+43)</div>
+        </div>
+      </div>
+      <label for=other>Other</label><input id=other>
+    </form>
+    <script>
+      const input = document.getElementById('code'), list = document.getElementById('codes');
+      const show = (open) => { list.hidden = !open; input.setAttribute('aria-expanded', String(open)); };
+      input.addEventListener('mousedown', () => show(true));
+      input.addEventListener('keydown', (e) => e.key === 'Escape' && show(false));
+      for (const o of list.children)
+        o.addEventListener('click', () => {
+          /* the site ignores the click */
+          input.value = '';
+          show(false);
+        });
+    </script>`);
+  const {slot} = await observe(page, /phone code/);
+  const result = await selectAutocomplete(
+    slot,
+    {controlId: 'c1', option: 'Deutschland (+49)'},
+    'o',
+    reader,
+  );
+  assert.equal(result.status, 'uncertain');
+  assert.equal(result.selection.verified, false);
+});
+
 // The input sits in one shadow root and its listbox in another; the page
 // announces the suggestions in a live region before it renders them.
 const postal = (render) => `
@@ -326,4 +410,58 @@ test('a search box is searched with Enter and its option chosen', async (t) => {
     await page.evaluate(() => document.getElementById('chosen').textContent),
     'C Sharp (programming language)',
   );
+});
+
+// A select combobox that links its list only while open: a read-only input on
+// a transparent layer over a box showing a placeholder, the list appended on click.
+test('a closed select combobox without a linked list is still a form field', async (t) => {
+  const browser = await launch(t);
+  if (!browser) return t.skip('Chrome is not available');
+  const page = await browser.newPage();
+  await page.setContent(`
+    <form>
+      <label for=title>Salutation *</label>
+      <div id=title style="position:relative;border:1px solid;width:300px">
+        <div class=value-container style="display:flex;height:30px;position:relative">
+          <div class=select-placeholder>Please select</div>
+          <div style="position:absolute;inset:0;opacity:0">
+            <input role=combobox aria-autocomplete=list aria-expanded=false readonly style="width:0">
+          </div>
+        </div>
+      </div>
+      <label for=other>Other</label><input id=other>
+    </form>
+    <script>
+      const input = document.querySelector('#title input');
+      document.getElementById('title').addEventListener('mousedown', (event) => {
+        if (event.target.closest('[role=option]')) return;
+        event.preventDefault();
+        input.focus();
+        if (document.getElementById('panel')) return;
+        input.setAttribute('aria-expanded', 'true');
+        input.setAttribute('aria-controls', 'panel');
+        const panel = document.createElement('div');
+        panel.id = 'panel';
+        panel.innerHTML = '<div role=listbox><div role=option>Mr.</div><div role=option>Ms.</div></div>';
+        panel.addEventListener('click', (e) => {
+          const option = e.target.closest('[role=option]');
+          document.querySelector('#title .select-placeholder').textContent = option.textContent;
+          document.querySelector('#title .select-placeholder').className = 'select-value';
+          input.setAttribute('aria-expanded', 'false');
+          input.removeAttribute('aria-controls');
+          panel.remove();
+        });
+        document.getElementById('title').append(panel);
+      });
+    </script>`);
+  await page.evaluate(reader);
+  const salutation = await field(page, /Salutation/);
+  assert.ok(salutation, 'the Salutation combobox is listed');
+  assert.equal(salutation.filled, false);
+  assert.equal(salutation.required, true);
+  const {slot} = await observe(page, /Salutation/);
+  const result = await selectAutocomplete(slot, {controlId: 'c1', option: 'Ms.'}, 'o', reader);
+  assert.equal(result.status, 'ready', result.message);
+  await page.evaluate(reader);
+  assert.equal((await field(page, /Salutation/)).filled, true);
 });

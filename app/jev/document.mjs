@@ -15,11 +15,19 @@ export function renderedDocument() {
     seenLinks = new Set(),
     range = document.createRange(),
     cards = new Map();
+  let pinned = false;
   const stack = [body];
   while (stack.length) {
     const node = stack.pop();
     if (node.cardEnd) {
       node.cardEnd.end = words.length;
+      continue;
+    }
+    if (node.pinnedEnd) {
+      pinned = false;
+      // A bar without rendered text leaves no note behind.
+      if (words.length === node.pinnedEnd.start) words.pop();
+      else words.push('End of pinned bar.');
       continue;
     }
     if (node.nodeType === Node.TEXT_NODE) {
@@ -45,6 +53,14 @@ export function renderedDocument() {
       Number(style.opacity) === 0
     )
       continue;
+    // A fixed or sticky bar often comes last in the markup, right after a list
+    // of other items, while it belongs to the whole page (an apply bar, its
+    // notice). Name it so its text is not read as part of the item before it.
+    if (!pinned && (style.position === 'fixed' || style.position === 'sticky')) {
+      pinned = true;
+      words.push('Pinned bar (fixed on screen; it belongs to the whole page):');
+      stack.push({pinnedEnd: {start: words.length}});
+    }
     // Keep source offsets for semantic listing cards. The text still comes from
     // this visibility-aware walk, never innerText/hidden markup/form values.
     if (e.matches('article,li,[role="listitem"]')) {

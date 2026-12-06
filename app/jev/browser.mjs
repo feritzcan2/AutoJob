@@ -9,6 +9,7 @@ import {observeFormFrame, actFormFrame, usableFormFrame} from './frame-actions.m
 import {captureCookieFrameTargets, clickCookieFrameTarget} from './cookie-frame.mjs';
 import {documentObservation, waitForDocument} from './document.mjs';
 import {readPane} from './pane.mjs';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {
   uploadDetails,
   validateUploadPurpose,
@@ -64,6 +65,33 @@ import {validateJevArgs} from './tools.mjs';
 import {loadMoreResults} from './more.mjs';
 import {logTab, shortUrl} from '../browser/tab-log.mjs';
 const urlHash = (url) => createHash('sha256').update(url).digest('hex');
+// The state of one tool call: its cancellation, site lane, prepaced address and
+// part timings. Calls on different tabs run at the same time, so this lives
+// with the call instead of on the browser.
+const calls = new AsyncLocalStorage();
+// Tools that act on one tab only. Calls of these on different tabs may run at
+// the same time; every other tool (opening, listing or closing tabs, reading a
+// pane, Jev tasks) runs alone.
+export const TAB_TOOLS = new Set([
+  'browser_frame_observe',
+  'browser_frame_act',
+  'browser_observe',
+  'browser_load_more',
+  'browser_inspect_form',
+  'browser_page_screenshot',
+  'browser_click_target',
+  'browser_reveal',
+  'browser_scroll',
+  'browser_list_options',
+  'browser_list_suggestions',
+  'browser_choose_option',
+  'browser_autocomplete',
+  'browser_select_choice',
+  'browser_next',
+  'browser_act',
+  'browser_fill_fields',
+  'browser_upload',
+]);
 // Playwright protocol calls such as evaluate have no timeout of their own. A
 // tool call that outlives these bounds holds Jev and the workspace's browser
 // queue, so the connection is dropped and the task waits for a reconnect.
@@ -141,7 +169,8 @@ export class JevBrowser {
     this.urlHashes = new Map();
     // Finished task tabs kept blank in the Jev window for the next task.
     this.spareTabs = new Set();
-    this.busy = false;
+    // Running tool calls; a tab tool holds its tab, any other tool the browser.
+    this.running = new Set();
     this.closed = false;
     this.abort = new AbortController();
   }
@@ -371,8 +400,15 @@ export class JevBrowser {
       (!state.automationTabKey || this.automationTabs.get(slot.id) === state.automationTabKey)
     )
       return;
-    // What made no progress for the previous run is not this run's history.
-    if (this.automationRuns.get(slot.id) !== owner) slot.noProgress = null;
+    // What made no progress for the previous run is not this run's history,
+    // and neither is its verification budget: a task resumed after the user
+    // solved a CAPTCHA on this tab reads the check from the page again.
+    if (this.automationRuns.get(slot.id) !== owner) {
+      slot.noProgress = null;
+      delete slot.verification;
+      delete slot.verificationCheckboxAttempt;
+      delete slot.captchaDocument;
+    }
     this.automationRuns.set(slot.id, owner);
     if (state.automationTabKey) this.automationTabs.set(slot.id, state.automationTabKey);
     this.automationWorkspaces.set(slot.id, state.automationWorkspaceId);
@@ -493,7 +529,7 @@ export class JevBrowser {
       logTab('finish_deferred', {workspace: workspaceId, runs: runIds, records: recordIds});
       return {deferred: true};
     }
-    return this.exclusive('closeFinishedAutomationRunTabs', this.abort.signal, async () => {
+    return this.exclusive('closeFinishedAutomationRunTabs', this.abort.signal, null, async () => {
       const closed = [],
         retained = [],
         reasons = {},
@@ -610,6 +646,28 @@ export class JevBrowser {
       if (slot && !slot.page.isClosed() && slot.page.url() === 'about:blank') return slot;
     }
     return null;
+  }
+  get busy() {
+    return this.running.size > 0;
+  }
+  get readSignal() {
+    return calls.getStore()?.signal ?? null;
+  }
+  // The lane of the current call; outside a call, the lane a caller set.
+  get siteLane() {
+    const call = calls.getStore();
+    return call ? call.siteLane : this.defaultLane;
+  }
+  set siteLane(lane) {
+    this.defaultLane = lane;
+  }
+  get phases() {
+    return calls.getStore()?.phases;
+  }
+  // Runs work that is not a tool call (a key press on a target) as one, with
+  // its own lane.
+  inCall(state, run) {
+    return calls.run({signal: state.signal ?? this.abort.signal, siteLane: state.siteLane}, run);
   }
   // Site waits of the lane of the current call (scan or application), and
   // the verifications this Chrome profile met.
@@ -765,8 +823,9 @@ export class JevBrowser {
     // page open that took its slot before it queued for the browser keeps only
     // the minimum spacing after the site's last navigation, since the queue
     // may run it after a later slot.
-    const prepaced = this.pacedUrl === url;
-    this.pacedUrl = null;
+    const call = calls.getStore(),
+      prepaced = Boolean(call) && call.pacedUrl === url;
+    if (call) call.pacedUrl = null;
     const gap = prepaced
       ? (this.siteAccess?.spacing?.(url) ?? 0)
       : (this.siteAccess?.pace?.(url) ?? 0);
@@ -1031,6 +1090,10 @@ export class JevBrowser {
       slot.verification.state !== 'answer_applied' &&
       !(slot.verification.formFirst && !slot.verification.checkbox) &&
       action?.kind === 'click' &&
+      // A consent box reading "By submitting this form…" is not the submit.
+      !/^(?:checkbox|radio|switch|option|menuitemcheckbox|menuitemradio|textbox|combobox)$/.test(
+        action.role ?? '',
+      ) &&
       /submit|send application|apply now|başvur|gönder/i.test(action.label ?? '')
     )
       return slot.verification.formFirst
@@ -1272,20 +1335,30 @@ export class JevBrowser {
   }
   async callTool({name, arguments: args}, owner = 'local', state = {}) {
     validateJevArgs(name, args);
-    if (this.busy) throw Error('Jev is busy; wait for the result of the current call.');
+    const tabId = TAB_TOOLS.has(name) ? args.tabId : null;
+    if ([...this.running].some((call) => !call.tabId || !tabId || call.tabId === tabId))
+      throw Error('Jev is busy; wait for the result of the current call.');
     const signal = state.signal
       ? AbortSignal.any([this.abort.signal, state.signal])
       : this.abort.signal;
-    return this.exclusive(name, signal, () =>
-      this.runTool({name, arguments: args}, owner, state, signal),
+    return this.exclusive(name, signal, tabId, () =>
+      calls.run(
+        {
+          signal,
+          siteLane: state.siteLane,
+          pacedUrl: state.pacedUrl ?? null,
+          phases: state.phases ?? {},
+        },
+        () => this.runTool({name, arguments: args}, owner, state, signal),
+      ),
     );
   }
   // Holds Jev for one operation. Playwright protocol calls such as evaluate
   // have no timeout of their own, so an operation that outlives its bound (or
   // its cancellation) drops the connection instead of holding Jev forever.
-  async exclusive(name, signal, operation) {
-    const call = {name};
-    this.busy = call;
+  async exclusive(name, signal, tabId, operation) {
+    const call = {name, tabId};
+    this.running.add(call);
     let timer, onAbort;
     const running = Promise.resolve().then(operation);
     const stuck = new Promise((resolve) => {
@@ -1320,7 +1393,7 @@ export class JevBrowser {
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
-      if (this.busy === call) this.busy = false;
+      this.running.delete(call);
     }
   }
   // Ends a connection whose protocol calls stopped answering. The pending call
@@ -1338,12 +1411,8 @@ export class JevBrowser {
   }
   async runTool({name, arguments: args}, owner, state, signal) {
     let releaseRendering;
-    this.phases = {};
     try {
-      this.readSignal = signal;
-      this.readSignal.throwIfAborted();
-      this.siteLane = state.siteLane;
-      this.pacedUrl = state.pacedUrl ?? null;
+      signal.throwIfAborted();
       if (name === 'browser_open_page') {
         checkedUrl(args.url);
         const wait = this.siteAccess?.status(args.url);
@@ -2145,9 +2214,6 @@ export class JevBrowser {
       };
     } finally {
       await releaseRendering?.();
-      if (this.readSignal === signal) this.readSignal = null;
-      this.siteLane = undefined;
-      this.pacedUrl = null;
     }
   }
   async focus(id) {

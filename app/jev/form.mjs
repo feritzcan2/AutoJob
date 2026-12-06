@@ -1,6 +1,11 @@
 import {observedId, actionIdentity} from './ids.mjs';
 import {installFormSemantics} from './form-semantics.mjs';
-import {humanFill, wheelReveal} from '../browser/human-input.mjs';
+import {
+  humanClickElement,
+  humanFill,
+  replaceFocusedText,
+  wheelReveal,
+} from '../browser/human-input.mjs';
 
 // Read-only preflight, including rendered fields below the fold. Never invokes
 // checkValidity/reportValidity (which dispatch events), changes focus or submits.
@@ -140,13 +145,32 @@ export async function inspectApplicationForm(page, slot = null) {
         return {
           documentOrigin: performance.timeOrigin,
           truncated: nodes.length > 200,
-          submitControls: queryAll(root, 'button,input[type="submit"],[role="button"]')
-            .filter(visible)
-            .filter((e) =>
-              /submit|send application|^send$|bewerb|apply|başvur|gönder|absenden|abschicken|^(?:envoyer|enviar|invia|verzenden)\b|postuler/i.test(
-                clean(e.getAttribute('aria-label') || e.innerText || e.value || ''),
-              ),
-            )
+          submitControls: (() => {
+            const send =
+              /submit|send|absenden|abschicken|senden|gönder|envoyer|enviar|invia|verzenden/i;
+            const label = (e) =>
+              clean(e.getAttribute('aria-label') || e.innerText || e.value || '');
+            const found = queryAll(root, 'button,input[type="submit"],[role="button"]')
+              .filter(visible)
+              .filter(
+                (e) =>
+                  /submit|send application|^send$|bewerb|apply|başvur|gönder|absenden|abschicken|^(?:envoyer|enviar|invia|verzenden)\b|postuler/i.test(
+                    label(e),
+                  ) &&
+                  // "Review application" / "Bewerbung überprüfen" leads to the
+                  // step with the submit; it sends nothing unless it says so.
+                  !(
+                    /\b(?:review|preview|check|next|continue|weiter|vorschau|devam|ileri|incele)\b|prüf|gözden geçir|kontrol/i.test(
+                      label(e),
+                    ) && !send.test(label(e))
+                  ),
+              );
+            // A form with its own submit button: an "Apply" button outside it
+            // only opens or scrolls to that form.
+            return found.some((e) => e.closest('form'))
+              ? found.filter((e) => e.closest('form') || send.test(label(e)))
+              : found;
+          })()
             .slice(0, 10)
             .map((e) => ({
               node: window.__jevFast?.ids.get(e),
@@ -375,6 +399,51 @@ export function compactFields(fields, pageUrl) {
 // Only ordinary, observed text fields. Dropdowns, consent, credentials, files and
 // submission remain separate reviewed operations. Keep actual element handles.
 function inspectField(e) {
+  // A rich-text box (an editing host, or a role=textbox cell that becomes one
+  // when clicked) takes typed text like a textarea. Its value is its text.
+  const native = ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.tagName),
+    editable = !native && (e.getAttribute('role') === 'textbox' || e.isContentEditable);
+  if (editable) {
+    const host = e.isContentEditable && (!e.parentElement || !e.parentElement.isContentEditable);
+    if (
+      (e.isContentEditable && !host) ||
+      !e.isConnected ||
+      e.closest('[aria-disabled="true"],[aria-readonly="true"],[inert],[aria-hidden="true"]') ||
+      e.querySelector('input,textarea,select,button,a[href]') ||
+      !e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
+    )
+      return null;
+    const r = e.getBoundingClientRect(),
+      x = r.x + r.width / 2,
+      y = r.y + r.height / 2;
+    if (!r.width || !r.height || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || !(e.contains(hit) || hit.contains(e))) return null;
+    return {
+      type: 'richtext',
+      // Click it first: the box becomes editable only then.
+      activate: !e.isContentEditable,
+      value: e.innerText.replace(/[​﻿]/g, '').trim(),
+      required: e.getAttribute('aria-required') === 'true',
+      maxLength: -1,
+      valid: e.getAttribute('aria-invalid') !== 'true',
+      // Whether it is in edit mode yet is no part of its identity.
+      signature: [
+        e.tagName,
+        'richtext',
+        e.id,
+        null,
+        'textbox',
+        e.getAttribute('aria-placeholder'),
+        null,
+        null,
+        -1,
+        e.getAttribute('aria-required') === 'true',
+        null,
+        null,
+      ],
+    };
+  }
   const type = e.tagName === 'TEXTAREA' ? 'textarea' : e.type;
   // Search suggestions do not require selecting a predefined answer. Google,
   // for example, exposes its free-text query as a textarea with role=combobox.
@@ -452,6 +521,44 @@ function inspectField(e) {
   };
 }
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// A field's guard without the text of its surrounding scope (index 13): a
+// counter, an autosave note or a typing preview elsewhere in the same form must
+// not stop the fill. The field's own name, value and state still must match.
+const fieldGuard = (g) => (Array.isArray(g) ? g.filter((_, i) => i !== 13) : g);
+function fieldContext(e) {
+  const {label, question, help} = window.__jobloopFieldContext?.(e) ?? {};
+  return JSON.stringify([label, question, help]);
+}
+// The value a field shows and whether the page accepts it: a native field's
+// value and validity, or a rich-text box's text and aria-invalid.
+function readField(e) {
+  if (!e.isConnected) return null;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.tagName))
+    return {value: e.value, valid: e.validity.valid};
+  return {
+    value: e.innerText.replace(/[​﻿]/g, '').trim(),
+    valid: e.getAttribute('aria-invalid') !== 'true',
+  };
+}
+// The editor that took focus after a click on a click-to-edit box: the box
+// itself, an editor inside it, or one drawn over the spot where it was.
+function focusedEditor({old, rect}) {
+  let a = document.activeElement;
+  while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+  if (
+    !a ||
+    a === document.body ||
+    !(a.isContentEditable || ['INPUT', 'TEXTAREA'].includes(a.tagName))
+  )
+    return null;
+  if (old.isConnected && old.contains(a)) return a;
+  const r = a.getBoundingClientRect(),
+    x = r.x + r.width / 2,
+    y = r.y + r.height / 2;
+  return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height
+    ? a
+    : null;
+}
 // Scroll/viewport changes during focus or textarea resize are not field edits.
 // Keep document identity, URL and every input's identity/value/state guarded.
 const sameFormState = (a, b) => !!a && !!b && equal([a[0], a[1], a[6]], [b[0], b[1], b[6]]);
@@ -484,7 +591,10 @@ export async function captureFillFields(slot, owner, previous = new Map()) {
       ([, entry]) => entry.owner === owner && entry.identity === identity,
     );
     const fieldId = saved?.[0] ?? observedId('f');
-    slot.fillFields.set(fieldId, {input, action, details, owner, identity});
+    // The field's question and label as observed; a field that now asks
+    // something else is refused even when the element itself looks the same.
+    const context = await input.evaluate(fieldContext);
+    slot.fillFields.set(fieldId, {input, action, details, owner, identity, context});
     fields.push({
       fieldId,
       label: action.label,
@@ -565,6 +675,15 @@ async function recoverField(slot, entry) {
   entry.input = input;
   return true;
 }
+// The field's value after typing; a click-to-edit box replaced by its editor
+// is read from the editor.
+async function readBack(entry) {
+  return (
+    (await entry.input.evaluate(readField).catch(() => null)) ??
+    (await entry.editor?.evaluate(readField).catch(() => null)) ??
+    null
+  );
+}
 export async function fillKnownFields(slot, fields, owner, reader) {
   if (fields.some((field) => slot.controls?.has(field.fieldId)))
     return {
@@ -573,6 +692,33 @@ export async function fillKnownFields(slot, fields, owner, reader) {
       message:
         'A controlId is not a writable fieldId. Find the field in the returned controls; if it is not visible, make it visible with browser_interact reveal, then use the fieldId from the current fillFields. Do not retry typing with the same controlId.',
     };
+  // A click target of a text box is the same element as one of the fill
+  // fields: type into that field. Any other click target cannot take text.
+  const fieldFor = (targetId) => {
+    const node = slot.clickTargets?.get(targetId)?.action.node;
+    return [...(slot.fillFields ?? [])].find(
+      ([, entry]) => entry.owner === owner && node !== undefined && entry.action.node === node,
+    )?.[0];
+  };
+  if (
+    fields.some(
+      (field) =>
+        !slot.fillFields?.has(field.fieldId) &&
+        slot.clickTargets?.has(field.fieldId) &&
+        !fieldFor(field.fieldId),
+    )
+  )
+    return {
+      status: 'invalid_target',
+      results: fields.map(({fieldId}) => ({fieldId, status: 'not_attempted'})),
+      message:
+        'A targetId is a click target, not a fieldId. Type only into a fieldId from the current fillFields. If the text box is missing there, click its target once and use the fillFields of the returned observation.',
+    };
+  fields = fields.map((field) =>
+    slot.fillFields?.has(field.fieldId) || !slot.clickTargets?.has(field.fieldId)
+      ? field
+      : {...field, fieldId: fieldFor(field.fieldId)},
+  );
   // Removed, consumed or foreign-session IDs cannot write.
   if (fields.some((field) => !slot.fillFields?.has(field.fieldId)))
     return {
@@ -633,14 +779,24 @@ export async function fillKnownFields(slot, fields, owner, reader) {
           await recoverField(slot, entry);
         const details = await entry.input.evaluate(inspectField);
         const semanticCurrent = await slot.page.evaluate(semanticFormState);
+        const context = details ? await entry.input.evaluate(fieldContext) : null;
         if (
           !current ||
           !details ||
           !(i === 0
             ? sameFormState(current.page_key, expected)
             : equal(semanticCurrent, semanticExpected)) ||
-          !(i === 0 ? equal(current.guards[entry.action.node], guards[entry.action.node]) : true) ||
-          !equal(details.signature, entry.details.signature)
+          !(i === 0
+            ? equal(
+                fieldGuard(current.guards[entry.action.node]),
+                fieldGuard(guards[entry.action.node]),
+              )
+            : true) ||
+          !equal(details.signature, entry.details.signature) ||
+          (entry.context !== undefined && context !== entry.context) ||
+          // No page key holds a rich-text box's text: text someone else typed
+          // there since the observation is never overwritten.
+          (details.type === 'richtext' && details.value !== entry.details.value)
         ) {
           result.status = status = 'stale';
           break;
@@ -655,20 +811,39 @@ export async function fillKnownFields(slot, fields, owner, reader) {
         }
         began = true;
         await wheelReveal(slot.page, entry.input).catch(() => false);
-        await humanFill(slot.page, entry.input, entry.text, {deadline: typingUntil});
-        await entry.input.evaluate((e) => e.blur());
+        if (details.activate) {
+          // A click-to-edit box: click it, then type into the editor that took
+          // focus there. Nothing is typed when no such editor appeared.
+          const rect = await entry.input.evaluate((e) => e.getBoundingClientRect().toJSON());
+          if (!(await humanClickElement(slot.page, entry.input))) {
+            result.status = status = 'stale';
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          const handle = await slot.page.evaluateHandle(focusedEditor, {old: entry.input, rect}),
+            editor = handle.asElement();
+          if (!editor) {
+            await handle.dispose();
+            result.status = status = 'stale';
+            break;
+          }
+          entry.editor = editor;
+          await replaceFocusedText(slot.page, entry.text, {deadline: typingUntil});
+        } else await humanFill(slot.page, entry.input, entry.text, {deadline: typingUntil});
+        await (entry.editor ?? entry.input).evaluate((e) => e.blur()).catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 50));
         if (!(await entry.input.evaluate((e) => e.isConnected).catch(() => false)))
           await recoverField(slot, entry);
-        const after = await entry.input.evaluate((e) =>
-          e.isConnected ? {value: e.value, valid: e.validity.valid} : null,
-        );
+        const after = await readBack(entry);
         if (!after) {
           result.status = status = 'uncertain';
           break;
         }
         if (!sameText(after.value, entry.text, details.type)) {
+          // What the page kept instead: a picker that rejects a typed format
+          // clears it or shows its own.
           result.status = status = 'uncertain';
+          result.value = after.value;
           break;
         }
         if (!after.valid) {
@@ -722,9 +897,7 @@ export async function fillKnownFields(slot, fields, owner, reader) {
       if (['filled', 'unchanged'].includes(results[i].status)) {
         if (!(await entries[i].input.evaluate((e) => e.isConnected).catch(() => false)))
           await recoverField(slot, entries[i]);
-        const verified = await entries[i].input
-          .evaluate((e) => (e.isConnected ? {value: e.value, valid: e.validity.valid} : null))
-          .catch(() => null);
+        const verified = await readBack(entries[i]);
         if (!verified || !sameText(verified.value, entries[i].text, entries[i].details.type)) {
           results[i].status = 'uncertain';
           status = 'uncertain';
@@ -743,11 +916,17 @@ export async function fillKnownFields(slot, fields, owner, reader) {
       message:
         status === 'ready'
           ? 'The requested field values were verified. Use the returned current observation; do not fill these fields again. Nothing was submitted.'
-          : `${verifiedCount}/${results.length} fields verified. Inspect only the unverified or not_attempted fields; do not fill filled/unchanged fields again. The current field map is in this result.`,
+          : `${verifiedCount}/${results.length} fields verified. Inspect only the unverified or not_attempted fields; do not fill filled/unchanged fields again. The current field map is in this result.${
+              results.some((r) => 'value' in r)
+                ? ' A result with value shows what the field kept instead of the typed text; when it is empty or reformatted, type the date or number in the format the page uses, or choose it in the picker that opened.'
+                : ''
+            }`,
     };
   } finally {
     await Promise.all(
-      [...handles.values(), ...entries].map((f) => f.input.dispose().catch(() => {})),
+      [...handles.values(), ...entries].flatMap((f) =>
+        [f.input, f.editor].filter(Boolean).map((h) => h.dispose().catch(() => {})),
+      ),
     );
   }
 }

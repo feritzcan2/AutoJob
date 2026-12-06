@@ -10,14 +10,21 @@ export const assessmentEligibility = (assessment) =>
   assessment?.eligibility ?? assessment?.calculation?.eligibility ?? 'unverified';
 export const oldScoringMethod = (assessment) =>
   (assessment?.scoringVersion ?? assessment?.calculation?.version ?? 0) < SCORING_VERSION;
-export function automaticAssessmentError(assessment, threshold = null) {
+// allowUnverified: the user chose to also act on records whose required
+// criteria are not stated (held); a confirmed mismatch never qualifies.
+export function automaticAssessmentError(
+  assessment,
+  threshold = null,
+  {allowUnverified = false} = {},
+) {
   if (!assessment) return null;
   if (oldScoringMethod(assessment))
     return 'Re-score with the current method before automatic actions';
   if (assessment.score === null) return 'The record must be scored before automatic actions';
   if (threshold !== null && assessment.score < threshold)
     return 'The score is below the minimum score for automatic applying';
-  return assessmentEligibility(assessment) === 'verified'
+  const eligibility = assessmentEligibility(assessment);
+  return eligibility === 'verified' || (allowUnverified && eligibility === 'unverified')
     ? null
-    : eligibilityLabels[assessmentEligibility(assessment)];
+    : eligibilityLabels[eligibility];
 }

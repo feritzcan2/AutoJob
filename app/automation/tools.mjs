@@ -362,7 +362,7 @@ export const automationTools = [
   ),
   tool(
     'record_automation_outcome',
-    'Record completed or uncertain. In an execute task before any reservation, closed means the record page itself says it is no longer available (removed, expired, not found, no longer accepting applications); evidence is that exact page sentence, or a note with each copied page part in double quotes; the record is then retired. applied works the same way when the record page itself says the user already applied to it (for example "Application submitted 2 weeks ago"); the record is then completed without a new submission. itemId defaults to the assigned record, url to the current page.',
+    'Record completed or uncertain. In an execute task before any reservation, closed means the record page itself says it is no longer available (removed, expired, not found, no longer accepting applications); evidence is that exact page sentence, or a note with each copied page part in double quotes; when browser_open reported listingRedirect with count 2 (the listing address itself led twice to a page without the listing), closed needs no page sentence and evidence may be a short note. The record is then retired. applied works the same way when the record page itself says the user already applied to it (for example "Application submitted 2 weeks ago"); the record is then completed without a new submission. itemId defaults to the assigned record, url to the current page.',
     {
       itemId: str,
       status: {

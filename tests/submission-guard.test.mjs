@@ -58,6 +58,10 @@ test('the fresh page after a submit is classified from generic wording', () => {
   );
   assert.equal(error.outcome, 'error');
   assert.match(error.quote, /Error submitting/);
+  assert.equal(
+    classifySubmission("We couldn't submit your application. Please try again.").outcome,
+    'error',
+  );
   assert.equal(classifySubmission('Phone number is required').outcome, 'validation');
   assert.equal(classifySubmission('Preview is being created').outcome, 'unknown');
   assert.equal(classifySubmission('').quote, null);

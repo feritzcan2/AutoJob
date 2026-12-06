@@ -91,3 +91,26 @@ test('an upload button resolves its own file input', async (t) => {
     null,
   );
 });
+
+// A drop zone drawn by its own box with the file input laid over it fully
+// transparent: the input takes the click and is the upload.
+test('a transparent file input laid over its drop zone is detected', async (t) => {
+  const browser = await chromium.launch({channel: 'chrome', headless: true}).catch(() => null);
+  if (!browser) return t.skip('Chrome is not available');
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const zone = (zoneStyle) => `<form><div><span>CV *</span>
+    <div style="position:relative;width:200px;height:160px;border:1px dashed #999;${zoneStyle}">
+      <p>Select file(s) or drag into this field</p>
+      <input type=file name="files[]" accept="application/pdf"
+        style="position:absolute;inset:0;width:100%;height:100%;opacity:0">
+    </div></div></form>`;
+  const details = async () => {
+    const [input] = await page.locator('input[type=file]').all();
+    return (await input.elementHandle()).evaluate(uploadDetails);
+  };
+  await page.setContent(zone(''));
+  assert.equal((await details())?.accept, 'application/pdf');
+  await page.setContent(zone('display:none'));
+  assert.equal(await details(), null);
+});

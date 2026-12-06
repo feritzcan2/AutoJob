@@ -8,6 +8,7 @@ import {
 } from '../../records/operations.mjs';
 import {recordAssessment, assessmentCells} from '../../scoring/record-scoring.mjs';
 import {saveScoreThreshold, autoApplyThreshold} from '../../scoring/thresholds.mjs';
+import {autoApplyUnverified} from '../../records/operation-definitions.mjs';
 import {activeRecordSql, foundRecordSql, foundRunSql} from '../../records/identity.mjs';
 import {observedRecordAliases} from '../../records/aliases.mjs';
 import {collectorRun} from '../../sources/collectors.mjs';
@@ -468,7 +469,14 @@ export const recordMethods = {
   // dismissal and keeps the evidence.
   // closed: the record page says the listing is gone. applied: it says the
   // user already applied, so the record is complete without a new submission.
-  closeRecord(id, runId, itemId, {status = 'closed', evidence, url}, page) {
+  closeRecord(
+    id,
+    runId,
+    itemId,
+    {status = 'closed', evidence, url},
+    page,
+    {redirects = null} = {},
+  ) {
     return this.store.workspaces.tasks.atomic(() => {
       let run = this.activeRun(id, runId),
         item = this.result(id, itemId);
@@ -504,7 +512,16 @@ export const recordMethods = {
         throw Error(
           `url must be the current page (${page.url}): the quote is checked against the page you are on now. Leave url out, or open the page that shows it first.`,
         );
-      const quote = boundedText(evidence, 'Page evidence', 600),
+      // The app saw the listing address itself redirect to this page twice:
+      // that is the proof, whatever the page says.
+      const redirected =
+        status === 'closed' &&
+        redirects?.length >= 2 &&
+        redirects.every((r) => samePage(r.url, page.url)) &&
+        samePage(redirects[0].url, page.url);
+      const quote = redirected
+          ? `Opening the listing address ${item.url} led ${redirects.length} times to ${page.url}, a page without this listing.`
+          : boundedText(evidence, 'Page evidence', 600),
         // Letters and digits only: page lines joined with dashes, colons or
         // line breaks are still the same page text.
         words = (text) =>
@@ -524,7 +541,7 @@ export const recordMethods = {
         verified =
           (words(quote).length >= 8 && onPage(quote)) ||
           (quoted.some((part) => words(part).length >= 8) && quoted.every(onPage));
-      if (!verified) {
+      if (!verified && !redirected) {
         const missing = quoted.filter((part) => !onPage(part));
         throw Error(
           (missing.length && missing.length < quoted.length
@@ -613,7 +630,9 @@ export const recordMethods = {
       if (!item.assessment) throw Error('Score first before applying automatically');
       if (savedBeforeAutoApply(a, item))
         throw Error('Saved before Find and apply was turned on; apply it yourself');
-      const error = automaticAssessmentError(item.assessment, autoApplyThreshold(a.criteria));
+      const error = automaticAssessmentError(item.assessment, autoApplyThreshold(a.criteria), {
+        allowUnverified: autoApplyUnverified(a.criteria),
+      });
       if (error) throw Error(error);
     }
     // An uncertain outcome is sent again by the record's own execute task;
@@ -660,7 +679,7 @@ export const recordMethods = {
           run.recordId === item.id))
     )
       throw Error(
-        'No submission was reserved for this record, so the app counts nothing as sent. A status a site shows without your own final submit click (for example Applied after a redirect to another site) is not a submission. If the page still offers a way to continue (a form, or a link to the site that takes the application), continue there and call reserve_automation_action right before the final submit click.',
+        'No submission was reserved for this record, so the app counts nothing as sent. A status a site shows without your own final submit click (for example Applied after a redirect to another site) is not a submission. If the page still offers a way to continue (a form, or a link to the site that takes the application), continue there and call reserve_automation_action right before the final submit click. If the user submitted the form themselves on the open tab (for example after solving a verification you handed over) and the site that received it now confirms the application, call record_automation_outcome with status=applied and that confirmation sentence as evidence.',
       );
     if (
       run.kind !== 'run' ||

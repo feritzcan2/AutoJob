@@ -12,7 +12,7 @@ import {
 import {renderJevProfile} from './jev-profile.js';
 import {profileChanged} from '../app/automation/profile-updates.mjs';
 import {DEFAULT_SCORE_THRESHOLD} from '../app/scoring/thresholds.mjs';
-import {autoContactsMode} from '../app/records/operation-definitions.mjs';
+import {autoContactsMode, autoApplyUnverified} from '../app/records/operation-definitions.mjs';
 import {automationProgress, runKindLabel} from '../app/automation/progress.mjs';
 import {prepareAutomationChat} from './automation-chat.js';
 import {workspaceChat} from './workspace-chat.js';
@@ -703,6 +703,22 @@ export function automationsPage(
     authorization.append(contacts);
     // fillForm renders the fields for automatic actions here.
     authorization.append(el('div', null, 'authorization-score'));
+    // criteria.auto_apply_unverified: only for Find and apply.
+    const held = el('label', null, 'choice authorization-held'),
+      heldInput = el('input'),
+      heldCopy = el('span');
+    heldInput.type = 'checkbox';
+    heldInput.name = 'auto-apply-unverified';
+    heldInput.value = 'apply';
+    heldCopy.append(
+      el('b', 'Also apply to held listings'),
+      el(
+        'small',
+        'Applies to listings that reach the minimum score even when they do not state a required criterion. Listings that contradict one are still skipped.',
+      ),
+    );
+    held.append(heldInput, heldCopy);
+    authorization.append(held);
     authorization.addEventListener('change', syncApplyScore);
     mode.closest('label').replaceWith(authorization);
     const footer = form.querySelector('.automation-plan-footer');
@@ -952,8 +968,11 @@ export function automationsPage(
     start.textContent = p.primary?.label ?? 'Running';
     stop.textContent = data.activeRun ? 'Stop round' : 'Pause tracking';
     restart.hidden = true;
-    for (const id of ['candidates', 'new']) document.querySelector('#' + id).disabled = locked;
-    document.querySelector('#rename-workspace').disabled = locked;
+    // Switching and renaming are safe while a record action is pending; only a
+    // workspace deletion locks them.
+    document.querySelector('#candidates').disabled = isDeleting();
+    document.querySelector('#rename-workspace').disabled = isDeleting();
+    document.querySelector('#new').disabled = locked;
     document.querySelector('#delete-workspace').disabled = locked;
     find('#automation-delete').disabled = locked;
     answers.update(data);
@@ -1257,7 +1276,9 @@ export function automationsPage(
             ? (data.automation.criteria.save_score_threshold ?? '')
             : field.id === 'auto_contacts'
               ? autoContactsValue()
-              : (f['criteria-' + field.id]?.value ?? ''),
+              : field.id === 'auto_apply_unverified'
+                ? autoApplyUnverifiedValue()
+                : (f['criteria-' + field.id]?.value ?? ''),
         ]),
       ),
       instructions: f.instructions.value,
@@ -1271,6 +1292,11 @@ export function automationsPage(
     const saved = data.automation.criteria.auto_contacts ?? '',
       value = find('#automation-plan-form').querySelector('[name=auto-contacts]:checked')?.value;
     return value ?? (autoContactsMode({auto_contacts: saved}) ? '' : saved);
+  }
+  function autoApplyUnverifiedValue() {
+    return find('#automation-plan-form').querySelector('[name=auto-apply-unverified]:checked')
+      ? 'apply'
+      : '';
   }
   function profileNeedsSave() {
     const a = data.automation;
@@ -1328,6 +1354,7 @@ export function automationsPage(
         }),
       );
     form.querySelector('[name=auto-contacts]').checked = Boolean(autoContactsMode(a.criteria));
+    form.querySelector('[name=auto-apply-unverified]').checked = autoApplyUnverified(a.criteria);
     syncApplyScore();
     formBaseline = readForm();
   }
@@ -1349,6 +1376,7 @@ export function automationsPage(
           ? 'Minimum score to find contacts'
           : 'Minimum score to apply';
     slot.hidden = !auto && !contacts;
+    form.querySelector('.authorization-held').hidden = !auto;
     if (event && event.target !== input && !slot.hidden && !input.value)
       input.value = String(DEFAULT_SCORE_THRESHOLD);
   }

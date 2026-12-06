@@ -2,12 +2,12 @@ import {checkSourceBrowser, sourceCheckOwner} from '../sources/browser-check.mjs
 import {BrowserConnections, browserWaitResult} from './connection.mjs';
 import path from 'node:path';
 import {mkdir} from 'node:fs/promises';
-import {JevBrowser} from '../jev/browser.mjs';
+import {JevBrowser, TAB_TOOLS} from '../jev/browser.mjs';
 import {jevTools} from '../jev/tools.mjs';
 import {pressBrowserTarget} from './target.mjs';
-import {APPLY_LANE, CONTACTS_LANE} from './site-access.mjs';
+import {APPLY_LANE, CONTACTS_LANE, siteKey} from './site-access.mjs';
 import {setTimeout as pause} from 'node:timers/promises';
-import {BrowserBusyError, currentBrowserTurn} from './tool-turn.mjs';
+import {BrowserBusyError, currentBrowserTurn, outsideBrowserTurn} from './tool-turn.mjs';
 import {logStep} from './tab-log.mjs';
 
 // One browser step holds the workspace queue, so every worker of the workspace
@@ -19,6 +19,9 @@ const STEP_MS = 5 * 60000,
 // come one per agent turn, so scans still get the browser between them, while
 // each form field no longer waits behind scan page loads.
 const PRIORITY_LANES = new Set([APPLY_LANE, CONTACTS_LANE]);
+// Steps on different tabs of different sites run at the same time, at most
+// this many; a step on another tool waits until it can run alone.
+const PARALLEL_STEPS = 3;
 // How long a call that returned unrun keeps its place for the agent's repeat,
 // and a page open its site slot.
 const BOUNCE_MEMORY_MS = 10 * 60000,
@@ -142,7 +145,7 @@ export class BrowserTools {
   }
   async call(candidateId, name, args, sessionId, options) {
     const pacedUrl = await this.paceBeforeQueue(candidateId, name, args, options),
-      step = {tool: name};
+      step = {tool: name, ...this.tabScope(candidateId, name, args)};
     const result = this.enqueue(
       candidateId,
       (signal) =>
@@ -167,6 +170,17 @@ export class BrowserTools {
         },
       );
     return result;
+  }
+  // The tab and site a step works on, when it works on one tab only.
+  tabScope(candidateId, name, args) {
+    if (!(TAB_TOOLS.has(name) || name === 'browser_target_press') || !args?.tabId) return {};
+    const slot = this.clients.get(candidateId)?.client?.tabs?.get(args.tabId);
+    if (!slot || slot.page.isClosed()) return {};
+    let site = null;
+    try {
+      site = /^https?:/.test(slot.page.url()) ? siteKey(slot.page.url()) : null;
+    } catch {}
+    return {tabId: args.tabId, site};
   }
   paceKey(candidateId, url) {
     return `${candidateId}/${this.workerId ?? 'main'}/${url}`;
@@ -220,7 +234,7 @@ export class BrowserTools {
   async enqueue(candidateId, run, {checkActive = true, info = {}} = {}) {
     let queue = this.queues.get(candidateId);
     if (!queue) {
-      queue = {waiting: [], running: false};
+      queue = {waiting: [], active: new Set()};
       queue.idle = new Promise((resolve) => (queue.drained = resolve));
       this.queues.set(candidateId, queue);
       this.operations.set(candidateId, queue.idle);
@@ -232,6 +246,8 @@ export class BrowserTools {
     const result = new Promise((resolve, reject) => {
       let timer;
       const step = {
+        tabId: info.tabId ?? null,
+        site: info.site ?? null,
         // The next step of a tool call that already acted, then the priority
         // lanes, then the rest; a repeated unrun call queues from its first try.
         rank: turn?.executed ? 0 : PRIORITY_LANES.has(this.siteLane) ? 1 : 2,
@@ -295,21 +311,39 @@ export class BrowserTools {
     void this.drain(candidateId, queue);
     return result;
   }
-  async drain(candidateId, queue) {
-    if (queue.running) return;
-    queue.running = true;
-    while (queue.waiting.length) {
-      const step = queue.waiting.shift();
-      try {
-        step.resolve(await step.start());
-      } catch (error) {
-        step.reject(error);
+  // Starts every waiting step that may run now, in queue order. A step that
+  // must run alone and cannot start yet holds back the steps behind it.
+  drain(candidateId, queue) {
+    for (let i = 0; i < queue.waiting.length;) {
+      const step = queue.waiting[i];
+      if (!this.mayStart(queue, step)) {
+        if (!step.tabId) break;
+        i++;
+        continue;
       }
+      queue.waiting.splice(i, 1);
+      queue.active.add(step);
+      Promise.resolve()
+        .then(step.start)
+        .then(step.resolve, step.reject)
+        .finally(() => {
+          queue.active.delete(step);
+          if (queue.waiting.length || queue.active.size) return this.drain(candidateId, queue);
+          if (this.queues.get(candidateId) === queue) {
+            this.queues.delete(candidateId);
+            this.operations.delete(candidateId);
+          }
+          queue.drained();
+        });
     }
-    queue.running = false;
-    this.queues.delete(candidateId);
-    this.operations.delete(candidateId);
-    queue.drained();
+  }
+  mayStart(queue, step) {
+    if (!queue.active.size) return true;
+    if (!step.tabId || queue.active.size >= (this.parallelSteps ?? PARALLEL_STEPS)) return false;
+    return [...queue.active].every(
+      (other) =>
+        other.tabId && other.tabId !== step.tabId && (!step.site || other.site !== step.site),
+    );
   }
   async bounded(candidateId, run) {
     const step = new AbortController(),
@@ -399,18 +433,23 @@ export class BrowserTools {
           ],
         };
       }
-      client.siteLane = this.siteLane;
-      try {
-        return await pressBrowserTarget(client, true, args, sessionId);
-      } finally {
-        client.siteLane = undefined;
-      }
+      const press = () => pressBrowserTarget(client, true, args, sessionId);
+      return client.inCall
+        ? await client.inCall(
+            {
+              signal: AbortSignal.any([this.signal, stepSignal].filter(Boolean)),
+              siteLane: this.siteLane,
+            },
+            press,
+          )
+        : await press();
     }
     if (!jevTools.some((t) => t.name === name)) throw Error('Unknown browser tool');
     let result;
     try {
-      step.phases = undefined;
+      step.phases = {};
       result = await client.callTool({name, arguments: args}, sessionId, {
+        phases: step.phases,
         ...this.options(candidateId).lifecycle,
         signal: AbortSignal.any([this.signal, stepSignal].filter(Boolean)),
         ...(this.siteLane ? {siteLane: this.siteLane} : {}),
@@ -423,9 +462,7 @@ export class BrowserTools {
         ...(pacedUrl ? {pacedUrl} : {}),
         ...(documentObservation ? {documentObservation: true} : {}),
       });
-      step.phases = client.phases;
     } catch (error) {
-      step.phases = client.phases;
       if (
         (!client.browser && client.connection === 'existing') ||
         error.code === 'BROWSER_DISCONNECTED'
@@ -647,20 +684,24 @@ export class BrowserTools {
     if (!closeTabs) return {closed: []};
     const connection = this.clients.get(id);
     if (!connection) return {deferred: true};
-    return this.forWorker(run.workerId ?? 'main').enqueue(
-      id,
-      async () => {
-        const client = await this.connectedClient(id);
-        if (!client || this.clients.get(id) !== connection) return {deferred: true};
-        return client.closeFinishedAutomationRunTabs(runIds, id, {
-          keepForms,
-          pendingTabIds,
-          closeAll,
-          recordIds,
-          ...(sourceAccessReset ? {resetSource: run.sourceUrl} : {}),
-        });
-      },
-      {checkActive: false},
+    // The app's own close pass, also when an agent's finish call ends the run:
+    // it waits its turn instead of returning unrun like a busy agent step.
+    return outsideBrowserTurn(() =>
+      this.forWorker(run.workerId ?? 'main').enqueue(
+        id,
+        async () => {
+          const client = await this.connectedClient(id);
+          if (!client || this.clients.get(id) !== connection) return {deferred: true};
+          return client.closeFinishedAutomationRunTabs(runIds, id, {
+            keepForms,
+            pendingTabIds,
+            closeAll,
+            recordIds,
+            ...(sourceAccessReset ? {resetSource: run.sourceUrl} : {}),
+          });
+        },
+        {checkActive: false},
+      ),
     );
   }
   async close({closeTabs = false} = {}) {

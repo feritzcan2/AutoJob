@@ -268,9 +268,10 @@ test('an execute run that marks the record closed closes its tabs, including ear
   assert.deepEqual(calls.at(-1).options.runIds.toSorted(), [calls[0].run.id, run.id].toSorted());
 });
 
-test('a blocked application closes its tabs only when the user is not eligible', async (t) => {
+test('a blocked application closes its tabs only when the user is not eligible or the listing is gone', async (t) => {
   for (const [category, closes] of [
     ['not_eligible', true],
+    ['listing_closed', true],
     ['needs_login', false],
   ]) {
     const calls = [],
@@ -522,6 +523,44 @@ test('preparation sees general answers the user gave for other records', async (
   assert.equal(answers.length, 28);
 });
 
+test('an application running in parallel gets answers given after its context before asking', async (t) => {
+  const f = fixture(t),
+    seed = f.db.begin(f.id, 'run'),
+    other = f.db.record(f.id, seed.id, {
+      key: source + '/2',
+      url: source + '/2',
+      title: 'Other',
+      summary: 'Observed facts',
+    });
+  f.db.finish(f.id, seed.id, 'completed', 'Saved');
+  const permit = {id: 'permit', label: 'Authorized to work in the U.S.?', type: 'text'},
+    before = f.db.askQuestion(f.id, {
+      recordId: other.id,
+      text: 'City?',
+      fields: [{id: 'city', label: 'City', type: 'text'}],
+    });
+  f.db.answerQuestion(f.id, before.id, {city: 'Istanbul'});
+  await f.runtime.runRecord(f.id, f.item.id, 'prepare');
+  await settle();
+  const run = f.launches.at(-1),
+    flow = f.flow(run);
+  await flow.call(f.id, run.id, 'get_automation_context', {});
+  // The user answers the other application while this one is filling its form.
+  const parallel = f.db.askQuestion(f.id, {recordId: other.id, text: 'Permit?', fields: [permit]});
+  f.db.answerQuestion(f.id, parallel.id, {permit: 'No'});
+  const ask = () =>
+    flow.call(f.id, run.id, 'ask_workspace_question', {text: 'Permit?', fields: [permit]});
+  const refused = await ask();
+  assert.equal(refused.asked, false);
+  // Only the answer the context did not contain; the city was already there.
+  assert.deepEqual(refused.newerAnswers.answers, [{question: permit.label, answer: 'No'}]);
+  assert.equal(f.db.get(f.id).questions.filter((q) => q.recordId === f.item.id).length, 0);
+  // Shown once: a fact that is still missing is asked on the next call.
+  const asked = await ask();
+  assert.equal(asked.recordId, f.item.id);
+  assert.equal(asked.answer, null);
+});
+
 test('requested changes to a reviewed draft reach the next preparation', async (t) => {
   const f = fixture(t),
     prepared = await f.prepare();
@@ -562,6 +601,38 @@ test('apply anyway reaches the execute context and a retry keeps it', async (t) 
   const retry = f.db.snapshot(f.id).results.find((r) => r.id === item.id)
     .recordAction.retryOperation;
   assert.equal(retry.applyAnyway, true);
+});
+
+test('applying to a held listing tells the agent the unstated hold rules are decided', async (t) => {
+  const f = fixture(t, 'job-search');
+  const item = await f.prepare();
+  const hold = 'The role can be done from Türkiye.';
+  f.db.putResult({
+    ...f.db.result(f.id, item.id),
+    assessment: {
+      score: 80,
+      scoringVersion: 4,
+      revision: f.db.get(f.id).revision,
+      eligibility: 'unverified',
+      ruleResults: [
+        {rule: 1, text: 'The role is fully remote.', ifNotStated: 'reject', result: 'pass'},
+        {rule: 2, text: hold, ifNotStated: 'hold', result: 'unknown'},
+      ],
+    },
+  });
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1),
+    context = () => automationTaskContext(f.db, f.id, f.db.run(run.id));
+  // The user's own request to apply decides the hold.
+  assert.deepEqual(context().heldRules.rules, [hold]);
+  assert.match(context().heldRules.rule, /not_eligible/);
+  // An automatic application decides it only with the setting turned on.
+  f.db.putRun({...f.db.run(run.id), request: {...f.db.run(run.id).request, manual: false}});
+  assert.equal(context().heldRules, undefined);
+  const saved = f.db.get(f.id);
+  f.db.put({...saved, criteria: {...saved.criteria, auto_apply_unverified: 'apply'}});
+  assert.deepEqual(context().heldRules.rules, [hold]);
 });
 
 test('one sign-in answer releases every open login question for the same site', async (t) => {
@@ -2136,6 +2207,57 @@ test('a CAPTCHA before the submit asks the user to solve it and the answer resum
   assert.equal(next.recordId, item.id);
 });
 
+test('a passed verification check does not ask the user to solve a CAPTCHA', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  const page = {
+    url: item.url,
+    text: 'Job Application',
+    verification: {state: 'cleared', capability: 'supported'},
+    fillFields: [{fieldId: 'f1'}],
+    clickTargets: [{targetId: 'e1', label: 'Submit application'}],
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    browser: {
+      currentUrl: async () => item.url,
+      call: async () => ({
+        jevPage: page,
+        content: [
+          {
+            type: 'text',
+            text: `Page URL: ${page.url}
+${JSON.stringify(page)}`,
+          },
+        ],
+      }),
+    },
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await assert.rejects(
+    flow.call(f.id, run.id, 'finish_automation_run', {
+      status: 'blocked',
+      summary: 'The CAPTCHA needs solving.',
+      blocker: {
+        category: 'verification',
+        reason: 'A CAPTCHA is on the form.',
+        userAction: 'Solve the CAPTCHA',
+      },
+    }),
+    /verification check as passed/,
+  );
+  assert.equal(
+    (f.db.get(f.id).questions ?? []).some((q) => q.recordId === item.id && q.answer == null),
+    false,
+  );
+});
+
 test('a code sent by email after the submit click is reported as a technical error', async (t) => {
   const f = fixture(t);
   const item = await f.prepare();
@@ -2332,6 +2454,118 @@ test('a click on the submit button the form inspection found is the submission, 
   assert.equal(result.submission.label, 'Apply');
   assert.equal(result.submission.outcome, 'unknown');
   assert.equal(f.db.run(run.id).submission.attempts, 1);
+});
+
+test('a question rendered as a button is not the submit even when inspection lists it', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  const question =
+    'Federal laws require that employers hire only individuals who are authorized to work; please confirm before you submit No';
+  const page = {
+    url: item.url,
+    text: 'Job Application',
+    fillFields: [{fieldId: 'f1'}],
+    clickTargets: [{targetId: 'e1', label: question}],
+  };
+  const browser = {
+    currentUrl: async () => item.url,
+    call: async (_id, name) =>
+      name === 'browser_inspect_form'
+        ? {
+            url: item.url,
+            fields: [{label: 'Email', required: true}],
+            uploads: [],
+            submitControls: [{label: question, controlId: 'c9'}],
+          }
+        : {
+            jevPage: page,
+            content: [
+              {
+                type: 'text',
+                text: `Page URL: ${page.url}
+${JSON.stringify(page)}`,
+              },
+            ],
+            action: {executed: true},
+          },
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser,
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await flow.call(f.id, run.id, 'browser_inspect_form', {});
+  const result = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  assert.equal(result.submission, undefined);
+  assert.equal(f.db.run(run.id).submission, undefined);
+});
+
+test('a submit click Jev did not send is no attempt and the button may be clicked again', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  const page = {
+    url: item.url,
+    text: 'Job Application',
+    clickTargets: [{targetId: 'e1', label: 'Submit application'}],
+  };
+  let sent = false;
+  const clicks = [];
+  const browser = {
+    currentUrl: async () => item.url,
+    call: async (_id, name) => {
+      if (name === 'browser_click') clicks.push(sent);
+      const action =
+        name === 'browser_click'
+          ? sent
+            ? {executed: true, status: 'ready'}
+            : {
+                executed: false,
+                status: 'stale',
+                message: 'The target changed or became covered. Get a new decision.',
+              }
+          : undefined;
+      return {
+        jevPage: page,
+        content: [
+          {
+            type: 'text',
+            text: `Page URL: ${page.url}
+${JSON.stringify(page)}`,
+          },
+        ],
+        ...(action ? {action} : {}),
+      };
+    },
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser,
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  f.db.reserve(f.id, run.id, item.id);
+  const moved = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  assert.equal(moved.submission.outcome, 'not_sent');
+  assert.match(moved.submission.guidance, /nothing was submitted/);
+  assert.equal(f.db.run(run.id).submission, undefined);
+  sent = true;
+  const result = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  assert.equal(result.submission.outcome, 'unknown');
+  assert.equal(f.db.run(run.id).submission.attempts, 1);
+  assert.deepEqual(clicks, [false, true]);
 });
 
 test('an execute run retires a record whose page says it is gone, only with a quote from that page', async (t) => {
@@ -2703,6 +2937,22 @@ test('automatic applying needs the minimum score and skips records kept out when
     /below the minimum score/,
   );
   assert.equal(recordOperationError(a, {...prepared, assessment: assessment(80)}, 'execute'), null);
+  // Held listings (required criteria not stated) qualify only when the user
+  // chose to apply to them too; a confirmed mismatch never does.
+  const held = {...prepared, assessment: {...assessment(80), eligibility: 'unverified'}},
+    mismatch = {...prepared, assessment: {...assessment(80), eligibility: 'mismatch'}},
+    alsoHeld = {...a, criteria: {...a.criteria, auto_apply_unverified: 'apply'}};
+  assert.match(recordOperationError(a, held, 'execute'), /need verification/);
+  assert.equal(recordOperationError(alsoHeld, held, 'execute'), null);
+  assert.match(recordOperationError(alsoHeld, mismatch, 'execute'), /not met/);
+  assert.match(
+    recordOperationError(
+      alsoHeld,
+      {...held, assessment: {...held.assessment, score: 79}},
+      'execute',
+    ),
+    /below the minimum score/,
+  );
   const kept = {...a, autoApplyAfter: (prepared.createdAt ?? 0) + 1},
     item = {...prepared, assessment: assessment(95)};
   assert.match(recordOperationError(kept, item, 'execute'), /apply it yourself/);
@@ -2814,6 +3064,44 @@ test('a handoff without the final submit leaves the record unsent with the agent
   assert.equal(row.reservedFrom, undefined);
   assert.equal(row.recordAction.lastTask.blocker.category, 'site_problem');
   assert.equal(recordOperationStatus(row).label, 'Site problem');
+});
+
+test('a question asked after an early reservation and no submit click leaves the record unsent', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  const flow = handoffFlow(f, run, item, {
+    after: {
+      url: item.url.replace(/\/?$/, '/apply'),
+      text: 'Application form\nYears of experience with Django',
+      fillFields: [{fieldId: 'f1'}],
+      clickTargets: [],
+    },
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await flow.call(f.id, run.id, 'reserve_automation_action', {itemId: item.id});
+  await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  await flow.call(f.id, run.id, 'ask_workspace_question', {
+    recordId: item.id,
+    text: 'How many years of Django experience do you have?',
+    fields: [{id: 'django', label: 'Django years', type: 'text', required: true}],
+  });
+  await flow.call(f.id, run.id, 'finish_automation_run', {
+    status: 'blocked',
+    summary: 'Waiting for the Django answer.',
+    blocker: {
+      category: 'needs_answer',
+      reason: 'The form asks for Django experience.',
+      userAction: 'Answer the question',
+    },
+  });
+  await f.runtime.finish(f.id, 'blocked', 'Stopped', run.workerId);
+  await settle();
+  const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
+  assert.equal(row.status, 'prepared');
+  assert.equal(row.recordAction.lastTask.blocker.category, 'needs_answer');
 });
 
 test('a submit click that only brought a field error leaves the record unsent', async (t) => {
@@ -3065,4 +3353,156 @@ test('a submit refused because the email already has an account leaves the recor
   const row = f.db.snapshot(f.id).results.find((r) => r.id === item.id);
   assert.equal(row.status, 'prepared');
   assert.equal(recordOperationStatus(row).label, 'Login needed');
+});
+
+test('a submit refused because the user already applied records the record as applied', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1),
+    notice =
+      'Thank you for your application and interest in working with us. Your application has not been submitted as you have already submitted an application for this role within the last 6 months.';
+  let clicked = false;
+  const browser = {
+    currentUrl: async () => item.url,
+    call: async (_id, name) => {
+      if (name === 'browser_click') clicked = true;
+      const page = {
+        url: item.url,
+        text: clicked ? notice : 'Job Application',
+        fillFields: clicked ? [] : [{fieldId: 'f1'}],
+        clickTargets: clicked ? [] : [{targetId: 'e1', label: 'Submit Application'}],
+      };
+      return {
+        jevPage: page,
+        content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+        action: {executed: true},
+      };
+    },
+  };
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser,
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await flow.call(f.id, run.id, 'reserve_automation_action', {itemId: item.id});
+  const result = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  assert.equal(result.submission.outcome, 'already');
+  await flow.call(f.id, run.id, 'record_automation_outcome', {status: 'applied', evidence: notice});
+  const saved = f.db.result(f.id, item.id);
+  assert.equal(saved.status, 'completed');
+  assert.ok(saved.alreadyApplied);
+});
+
+// A removed posting often sends its own address to the site's general board
+// without saying anything; two such loads prove it is gone.
+test('a listing address that twice leads to a page without the listing can be recorded closed', async (t) => {
+  const f = fixture(t),
+    url = source + '/senior-backend-engineer-4711';
+  const seed = f.db.begin(f.id, 'run'),
+    found = f.db.record(f.id, seed.id, {
+      key: url,
+      url,
+      title: 'Senior Backend Engineer',
+      summary: 'Observed facts',
+    });
+  f.db.finish(f.id, seed.id, 'completed', 'Saved');
+  await f.runtime.runRecord(f.id, found.id, 'prepare');
+  await settle();
+  const prep = f.launches.at(-1),
+    item = f.db.record(f.id, prep.id, {
+      key: url,
+      url,
+      title: found.title,
+      summary: found.summary,
+      proposal: 'Exact answers and document: documents/cv.pdf',
+    });
+  await f.finish(prep);
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  let landing = 'https://example.test/jobs?from=missing-job';
+  const page = () => ({url: landing, text: '124,292 Remote Jobs', clickTargets: []});
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    browser: {
+      currentUrl: async () => landing,
+      call: async () => ({
+        jevPage: page(),
+        content: [{type: 'text', text: `Page URL: ${landing}\n${JSON.stringify(page())}`}],
+      }),
+    },
+    report: (...args) => f.runtime.report(...args),
+  });
+  const first = await flow.call(f.id, run.id, 'browser_open', {url});
+  assert.equal(first.listingRedirect.count, 1);
+  // One redirect is no proof yet, and the page says nothing about the listing.
+  await assert.rejects(
+    flow.call(f.id, run.id, 'record_automation_outcome', {status: 'closed', evidence: 'Gone.'}),
+    /not in the current page text/,
+  );
+  const second = await flow.call(f.id, run.id, 'browser_open', {url});
+  assert.equal(second.listingRedirect.count, 2);
+  await flow.call(f.id, run.id, 'record_automation_outcome', {status: 'closed', evidence: 'Gone.'});
+  const row = f.db.result(f.id, item.id);
+  assert.equal(row.status, 'dismissed');
+  assert.match(row.closed.evidence, /led 2 times to https:\/\/example\.test\/jobs/);
+});
+
+test('a login page reached from the listing address is no proof the listing is gone', async (t) => {
+  const f = fixture(t),
+    url = source + '/senior-backend-engineer-4711';
+  const seed = f.db.begin(f.id, 'run'),
+    found = f.db.record(f.id, seed.id, {
+      key: url,
+      url,
+      title: 'Senior Backend Engineer',
+      summary: 'Observed facts',
+    });
+  f.db.finish(f.id, seed.id, 'completed', 'Saved');
+  await f.runtime.runRecord(f.id, found.id, 'prepare');
+  await settle();
+  const prep = f.launches.at(-1),
+    item = f.db.record(f.id, prep.id, {
+      key: url,
+      url,
+      title: found.title,
+      summary: found.summary,
+      proposal: 'Exact answers and document: documents/cv.pdf',
+    });
+  await f.finish(prep);
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  const pages = [
+    // The sign-in page names the listing in its return address.
+    {url: 'https://example.test/login?next=' + encodeURIComponent(url), text: 'Sign in'},
+    // A sign-in page without a return address shows a password field.
+    {url: 'https://example.test/login', text: 'Sign in', passwordFields: [{visible: true}]},
+  ];
+  for (const landing of pages) {
+    const flow = automationWorkflow({
+      db: f.db,
+      run,
+      signal: new AbortController().signal,
+      browser: {
+        currentUrl: async () => landing.url,
+        call: async () => ({
+          jevPage: landing,
+          content: [{type: 'text', text: `Page URL: ${landing.url}\n${JSON.stringify(landing)}`}],
+        }),
+      },
+      report: (...args) => f.runtime.report(...args),
+    });
+    const opened = await flow.call(f.id, run.id, 'browser_open', {url});
+    assert.equal(opened.listingRedirect, undefined, landing.url);
+  }
+  assert.equal(f.db.run(run.id).listingRedirects, undefined);
 });
