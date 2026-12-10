@@ -295,22 +295,24 @@ test('registry PATH is read in the background, bounded, parses both value types 
     };
   };
   const env = {SystemRoot: 'D:\\Win'},
-    now = Date.now();
-  const first = refreshRegistryPath(env, {execImpl, now: () => now});
+    now = Date.now(),
+    cache = {at: -Infinity, values: [], pending: null};
+  const first = refreshRegistryPath(env, {execImpl, now: () => now, cache});
   // A read already under way is shared, not started again.
-  assert.equal(refreshRegistryPath(env, {execImpl}), first);
+  assert.equal(refreshRegistryPath(env, {execImpl, cache}), first);
   assert.deepEqual(await first, ['%SystemRoot%\\system32;C:\\Fixture Tools']);
   assert.equal(calls.length, 2);
   assert.equal(calls[0].file, 'D:\\Win\\System32\\reg.exe');
   assert.deepEqual(calls[0].args.slice(2), ['/v', 'Path']);
   assert.ok(calls.every(({options}) => options.timeout <= 2000 && options.windowsHide));
   // Launches read the cached result without waiting.
-  assert.deepEqual(readRegistryPath(env, {now: now + 1000}), [
+  assert.deepEqual(readRegistryPath(env, {now: now + 1000, cache}), [
     '%SystemRoot%\\system32;C:\\Fixture Tools',
   ]);
   assert.deepEqual(
     await refreshRegistryPath(env, {
       execImpl: async () => ({stdout: '    Path    REG_SZ    C:\\Later\r\n'}),
+      cache,
     }),
     ['C:\\Later', 'C:\\Later'],
   );

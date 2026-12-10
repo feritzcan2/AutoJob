@@ -11,7 +11,7 @@ const registryKeys = [
   'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
   'HKCU\\Environment',
 ];
-let registryCache = {
+const registryCache = {
   at: -Infinity,
   values: /** @type {string[]} */ ([]),
   pending: /** @type {Promise<string[]> | null} */ (null),
@@ -104,8 +104,11 @@ function addLatePath(directories) {
 // Read both again in the background (bounded, failures ignored) and give
 // launches the last result, so a CLI installed after AutoJob started is found
 // without restarting it and without blocking the main process.
-export function refreshRegistryPath(env = process.env, {execImpl = exec, now = Date.now} = {}) {
-  if (registryCache.pending) return registryCache.pending;
+export function refreshRegistryPath(
+  env = process.env,
+  {execImpl = exec, now = Date.now, cache = registryCache} = {},
+) {
+  if (cache.pending) return cache.pending;
   const reg = path.win32.join(envValue(env, 'SYSTEMROOT') ?? 'C:\\Windows', 'System32', 'reg.exe');
   const read = (key) =>
     Promise.resolve()
@@ -122,17 +125,20 @@ export function refreshRegistryPath(env = process.env, {execImpl = exec, now = D
         () => undefined,
       );
   const pending = Promise.all(registryKeys.map(read)).then((values) => {
-    registryCache = {at: now(), values: values.filter(Boolean), pending: null};
-    return registryCache.values;
+    Object.assign(cache, {at: now(), values: values.filter(Boolean), pending: null});
+    return cache.values;
   });
-  registryCache.pending = pending;
+  cache.pending = pending;
   return pending;
 }
 
 // The last registry PATH read; a stale one starts a new background read.
-export function readRegistryPath(env = process.env, {now = Date.now()} = {}) {
-  if (!(now >= registryCache.at && now - registryCache.at < 5000)) void refreshRegistryPath(env);
-  return registryCache.values;
+export function readRegistryPath(
+  env = process.env,
+  {now = Date.now(), cache = registryCache} = {},
+) {
+  if (!(now >= cache.at && now - cache.at < 5000)) void refreshRegistryPath(env, {cache});
+  return cache.values;
 }
 
 // Finder supplies a minimal PATH. Keep inherited command precedence while
