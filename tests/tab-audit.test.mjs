@@ -3,12 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  judgeTab,
-  closableRecordIds,
-  closableRunIds,
-  STALE_RECORD_TAB_MS,
-} from '../app/browser/tab-audit.mjs';
+import {judgeTab, closableRecordIds, closableRunIds} from '../app/browser/tab-audit.mjs';
 import {configureTabLog, logTab, shortUrl, tabLogFile} from '../app/browser/tab-log.mjs';
 
 const lookup = (runs = {}, records = {}, extra = {}) => ({
@@ -55,7 +50,7 @@ test('tab audit flags tabs a close rule should have closed or will never close',
   });
   assert.equal(judgeTab(tab({runId: 'done'}), lookup(runs, records)).reason, 'record_completed');
   assert.deepEqual(judgeTab(tab({runId: 'blocked'}), lookup(runs, records)), {
-    verdict: 'stale',
+    verdict: 'leak',
     reason: 'record_found_run_blocked',
   });
   assert.equal(judgeTab(tab({runId: 'scan'}), lookup(runs)).verdict, 'keep');
@@ -118,11 +113,11 @@ test('skipped, applied and deleted records have their idle tabs closed', () => {
   );
 });
 
-test('stopped applications nothing picks up close their tabs after the grace time', () => {
-  const now = 10 * STALE_RECORD_TAB_MS;
+test('stopped applications nothing picks up close their tabs right away', () => {
+  const now = Date.now();
   const runs = {
-    old: {id: 'old', status: 'blocked', recordId: 'a', finishedAt: now - STALE_RECORD_TAB_MS},
-    recent: {id: 'recent', status: 'failed', recordId: 'b', finishedAt: now - 60000},
+    old: {id: 'old', status: 'blocked', recordId: 'a', finishedAt: now - 3600000},
+    recent: {id: 'recent', status: 'failed', recordId: 'b', finishedAt: now},
     queued: {id: 'queued', status: 'blocked', recordId: 'c', finishedAt: 0},
     form: {id: 'form', status: 'blocked', recordId: 'd', finishedAt: 0},
     check: {id: 'check', status: 'blocked', recordId: 'e', finishedAt: 0},
@@ -143,9 +138,11 @@ test('stopped applications nothing picks up close their tabs after the grace tim
     tab({tabId: '6', runId: 'check', verification: true}),
   ];
   assert.deepEqual(
-    closableRecordIds(tabs, lookup(runs, records, {openTask: (run) => run.id === 'queued'}), now),
-    ['a'],
+    closableRecordIds(tabs, lookup(runs, records, {openTask: (run) => run.id === 'queued'})),
+    ['a', 'b'],
   );
+  assert.equal(judgeTab(tabs[1], lookup(runs, records)).reason, 'record_found_run_failed');
+  assert.equal(judgeTab(tabs[1], lookup(runs, records)).verdict, 'leak');
 });
 
 test('a verification check stops holding a tab once its record is completed', () => {
@@ -185,7 +182,7 @@ test('tabs of a finished scan whose own close did not run close with the sweep',
 });
 
 test('an application stopped as not eligible or a closed listing closes its tabs without waiting', () => {
-  const now = 10 * STALE_RECORD_TAB_MS;
+  const now = Date.now();
   const runs = {
     excluded: {
       id: 'excluded',
@@ -215,7 +212,7 @@ test('an application stopped as not eligible or a closed listing closes its tabs
     tab({tabId: '2', runId: 'gone'}),
     tab({tabId: '3', runId: 'login'}),
   ];
-  assert.deepEqual(closableRecordIds(tabs, lookup(runs, records), now), ['a', 'b']);
+  assert.deepEqual(closableRecordIds(tabs, lookup(runs, records)), ['a', 'b', 'c']);
   assert.equal(judgeTab(tabs[0], lookup(runs, records)).reason, 'record_not_eligible');
-  assert.equal(judgeTab(tabs[2], lookup(runs, records)).verdict, 'stale');
+  assert.equal(judgeTab(tabs[2], lookup(runs, records)).verdict, 'leak');
 });

@@ -1,5 +1,5 @@
 import {readFile} from 'node:fs/promises';
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import path from 'node:path';
 import {
   chromeDataError,
@@ -101,19 +101,48 @@ export async function openChromeUrl(
   await execImpl(executable, args, {windowsHide: true, signal});
 }
 
+// Windows lets a background process take the foreground only when the process
+// in front allows it. A process this (front) app starts may allow any process,
+// so Chrome's own focus request that follows is honoured instead of only
+// flashing the taskbar. The grant ends with the user's next input.
+const ALLOW_FOREGROUND =
+  "Add-Type -Namespace AutoJob -Name Foreground -MemberDefinition '" +
+  '[DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int processId);' +
+  "'; [void][AutoJob.Foreground]::AllowSetForegroundWindow(-1)";
+const allowForeground = () =>
+  new Promise((resolve) =>
+    execFile(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-EncodedCommand',
+        Buffer.from(ALLOW_FOREGROUND, 'utf16le').toString('base64'),
+      ],
+      {windowsHide: true, timeout: 5000},
+      (error) => resolve(!error),
+    ),
+  );
+
+// Runs activate (the extension focusing the tab's window inside Chrome) and
+// makes the system show that window above the app in front.
 // macOS lets an app in the background raise its window only when the app in
-// front hands over activation. The extension focuses the Jev window inside
-// Chrome; asking Launch Services from this (front) app then makes Chrome the
-// active app, showing that window. Other systems need no extra step.
-export async function activateChrome({
-  platform = process.platform,
-  findChromeImpl = findChrome,
-  execImpl = exec,
-} = {}) {
-  if (platform !== 'darwin') return false;
-  const executable = await findChromeImpl(),
+// front hands over activation: asking Launch Services from this (front) app
+// afterwards makes Chrome the active app, showing that window.
+export async function activateChrome(
+  activate,
+  {
+    platform = process.platform,
+    findChromeImpl = findChrome,
+    execImpl = exec,
+    allowForegroundImpl = allowForeground,
+  } = {},
+) {
+  if (platform === 'win32') await allowForegroundImpl().catch(() => false);
+  await activate();
+  if (platform !== 'darwin') return;
+  const executable = await findChromeImpl().catch(() => null),
     bundle = executable?.match(/^(.*?\.app)\/Contents\/MacOS\//)?.[1];
-  if (!bundle) return false;
-  await execImpl('/usr/bin/open', ['-a', bundle], {windowsHide: true});
-  return true;
+  if (bundle) await execImpl('/usr/bin/open', ['-a', bundle], {windowsHide: true}).catch(() => {});
 }

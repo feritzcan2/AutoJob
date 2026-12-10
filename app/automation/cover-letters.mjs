@@ -170,6 +170,8 @@ export function setCoverLetterFile(db, id, file, documents) {
     file = documentKey(String(file));
     if (agentDocument(file) || !documents.map(documentKey).includes(file))
       throw Error('Choose one of the documents you added');
+    if (db.get(id).cvFile === file)
+      throw Error('This document is your CV; choose another cover letter');
   }
   return db.put({...db.get(id), coverLetterFile: file ?? null});
 }

@@ -19,20 +19,30 @@ import {submissionUnsent} from '../records/submission.mjs';
 // Why an execute whose send is unconfirmed stopped. A step only the user can
 // take on the open tab (a code sent by email, a sign-in, an answer, a payment)
 // stays as the agent reported it, and an error the site showed after the
-// click is quoted. Anything else, a CAPTCHA after the click included, gets the
+// click is quoted, and so is the site's request to confirm the application
+// with a code or link it sent. Anything else, a CAPTCHA after the click included, gets the
 // generic sentence: the send itself is what the user has to check.
+const clip = (text, room) => (text.length > room ? text.slice(0, room - 1) + '…' : text);
 const USER_STEPS = ['needs_code', 'needs_login', 'needs_answer', 'needs_payment'];
 export function uncertainSubmissionBlocker(blocker, submission) {
   if (USER_STEPS.includes(blocker?.category)) return blocker;
   const quote = String(submission?.quote ?? '')
     .replace(/\s+/g, ' ')
     .trim();
+  if (submission?.outcome === 'verify')
+    return {
+      category: 'needs_code',
+      reason: quote
+        ? `The site asks to confirm the application: "${clip(quote, BLOCKER_REASON_MAX - 45)}"`
+        : 'The site asks to confirm the application with a code or link it sent.',
+      userAction: 'Confirm it from your email, then check it arrived',
+    };
   if (submission?.outcome === 'error' && quote) {
     const prefix = 'The site showed an error after the submit click: ',
       room = BLOCKER_REASON_MAX - prefix.length - 2;
     return {
       category: 'site_problem',
-      reason: `${prefix}"${quote.length > room ? quote.slice(0, room - 1) + '…' : quote}"`,
+      reason: `${prefix}"${clip(quote, room)}"`,
       userAction: 'Check whether it arrived, then send again or mark it',
     };
   }
@@ -60,6 +70,7 @@ export function finishAutomationRun({
   const status = args.status;
   // Checked first: a refused finish must not leave questions or stops behind.
   let blocker = active.recordOperation ? recordBlocker(status, args.blocker) : null;
+  const reported = blocker;
   // The user is asked to solve a CAPTCHA only while the page shows one.
   if (blocker?.category === 'verification' && verification?.state === 'cleared')
     throw Error(
@@ -262,7 +273,16 @@ export function finishAutomationRun({
       task = queue.get(id, run.taskId);
     if (task && (blocker || task.blocker)) queue.put({...task, blocker});
   }
-  // Kept on the run as well, for the application failure report.
-  if (blocker) db.putRun({...db.run(run.id), blocker});
+  // Kept on the run as well, for the application failure report, with the
+  // agent's own reason when the app replaced it with a generic one: the card
+  // shows the app's sentence, the report the cause.
+  if (blocker)
+    db.putRun({
+      ...db.run(run.id),
+      blocker:
+        reported && reported.reason !== blocker.reason
+          ? {...blocker, agentReason: reported.reason}
+          : blocker,
+    });
   return report(id, run.id, status, args.summary, args.goalReached === true);
 }

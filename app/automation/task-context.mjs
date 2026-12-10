@@ -644,6 +644,14 @@ export function automationTaskContext(db, id, active, {section = undefined} = {}
       note: 'This is the complete task context. Other saved records and audit history are omitted. Use get_automation_result for a specific full record or get_workspace_records for an explicit table query. Do not read unrelated records or reread unchanged context.',
     },
     documentsDirectory: 'documents/',
+    ...(active.recordOperation === 'execute' && saved.cvFile
+      ? {
+          cvFile: {
+            path: saved.cvFile,
+            note: 'The user chose this document as their CV. Upload it to every CV or resume field; the app refuses another file there.',
+          },
+        }
+      : {}),
     runtime: {
       local: true,
       appMustStayOpen: true,

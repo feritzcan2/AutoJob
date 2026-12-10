@@ -578,13 +578,28 @@ export class JevExtensionTransport {
     const targetId = this.tabIds.get(tabId);
     if (!targetId || !this.attached.delete(targetId)) return;
     this.detached(this.targets.get(targetId), targetId);
+    // Playwright now treats the page as closed, but Chrome only ended the
+    // debugger session (a crashed renderer, a page that cannot be debugged):
+    // the tab stays open and nothing would track or close it again.
+    this.control('tabs.remove', {tabId}).catch(() => {});
   }
-  tabCreated(tab) {
+  async tabCreated(tab) {
     // The extension reports a tab only when an owned tab opened it (a popup or
     // a new-tab link); it belongs to the same task.
+    if (!Number.isInteger(tab.id) || !this.ready) return;
+    // The opener may itself still be attaching (a popup of a new popup).
+    for (let i = 0; i < 20 && this.connected && !this.tabIds.has(tab.openerTabId); i++)
+      await new Promise((resolve) => setTimeout(resolve, 100));
     const openerId = this.tabIds.get(tab.openerTabId);
-    if (!openerId || !Number.isInteger(tab.id) || !this.ready) return;
-    this.attachTab(tab.id, {openerId}).catch(() => {});
+    try {
+      if (!openerId) throw Error('The opener of the new tab is not attached.');
+      await this.attachTab(tab.id, {openerId});
+    } catch {
+      // A tab the app cannot control would stay open with nothing tracking
+      // or closing it.
+      if (this.connected && !this.tabIds.has(tab.id))
+        await this.control('tabs.remove', {tabId: tab.id}).catch(() => {});
+    }
   }
   tabRemoved(tabId) {
     const targetId = this.tabIds.get(tabId);

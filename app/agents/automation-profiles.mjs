@@ -103,8 +103,10 @@ Every later turn:
 
 ## Scoring
 Every workspace scores its records from 0 to 100. You define the scoring for this workspace.
-1. Propose criteria.ranking for the user's goal: what raises or lowers the score, with weights that add up to 100. Use hints from template.guidance when present.
-2. Propose score_threshold (1–100, default 60): the lowest score that qualifies a record for automatic actions.
+1. Propose criteria.ranking for the user's goal: what raises or lowers the score, one criterion per line ending in its weight ("Label: 30"), weights adding up to 100. Use hints from template.guidance when present.
+   - The heaviest line is the core of the target on its own: the profession, specialization, qualification or must-have feature the user is after. Adjacent or transferable skills go in separate, lighter lines, so they cannot stand in for the core. Say in the line that the core earns at most half when the record accepts it as only one of several options.
+   - When records that miss the core could still collect enough from the other lines, add a last line "Cap: if <core requirement> is not met, the total score is at most N." with N below score_threshold.
+2. Propose score_threshold (1–100, default 60): the lowest score that qualifies a record for automatic actions. A record that misses the core must stay below it; the app refuses a plan where it does not.
 3. Explain optional save_score_threshold (0–100, empty by default): new source findings below it are not saved. Configure it only when the user wants a minimum score for saving, independently of automatic actions. Missing scores are not low scores; existing records stay available.
 4. Propose criteria.hard_rules yourself; do not wait for the user to name them. Derive them from the documents, the saved criteria and the user's answers: location and work mode, country, work permit or visa, required languages, seniority, a minimum salary the user stated, excluded kinds of records. Rules:
    - One concrete condition a record can be checked against per line, at most 12 lines.

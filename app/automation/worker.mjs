@@ -11,7 +11,12 @@ import {reviewJevBatch} from '../jev/review.mjs';
 import {readJevBrief} from '../jev/brief.mjs';
 import {browserQueueMsFor, jevWaitMsFor, observeClientAbort} from '../jev/execution.mjs';
 import {withAgentDefaults, agentDecides} from '../agents/settings.mjs';
-import {otherScanSearchesPending, scanWork, activeSearch} from '../sources/scan-work.mjs';
+import {
+  otherScanSearchesPending,
+  scanWork,
+  activeSearch,
+  assertActiveSearchUrl,
+} from '../sources/scan-work.mjs';
 import {
   siteKey,
   sameSite,
@@ -60,6 +65,7 @@ import {
   submissionGuidance,
   handoffGuidance,
   confirmsApplication,
+  submissionUnsent,
 } from '../records/submission.mjs';
 import {
   automationTaskContext,
@@ -75,6 +81,7 @@ import {
   automationEvidenceExpired,
 } from './protocol.mjs';
 import {SCORING_INSTRUCTIONS} from '../scoring/policy.mjs';
+import {rankingProblem} from '../scoring/ranking-check.mjs';
 import {readBrowserEvidence} from '../browser/evidence-read.mjs';
 import {JevExecution} from '../jev/execution.mjs';
 import {
@@ -84,6 +91,7 @@ import {
   LOGGED_IN_FIELD,
 } from './login-question.mjs';
 import {workspaceDirectory} from '../workspaces/paths.mjs';
+import {listDocuments} from './artifacts.mjs';
 import {AUTOMATION_INSTRUCTIONS, webAgentProfile} from '../agents/automation-profiles.mjs';
 import {
   isConversation,
@@ -160,6 +168,11 @@ import {scopedAutomationTools, collectorHidden, scoreWrites} from './tools.mjs';
 import {pageObservation, researchUrl, unchangedPageContent} from './page-content.mjs';
 import {automationPrompt} from './prompts.mjs';
 import {finishAutomationRun} from './finish.mjs';
+import {
+  fieldsBeforeCaptcha,
+  captchaQuestionTooEarly,
+  submitBeforeCaptcha,
+} from './captcha-order.mjs';
 import {checkQuestionFields, FROM_DOCUMENTS_RULE} from './document-check.mjs';
 import {saveJevCheckpoint, settleJevDetails, releaseBlockedSource} from './jev-scan.mjs';
 import {saveJevProfile, jevProfileView} from '../jev/qualification-profile.mjs';
@@ -638,6 +651,8 @@ export function automationWorkflow({
       const operation = args.taskId
         ? db.jevTasks.get(id, scope, args.taskId).input.operation
         : args.operation;
+      if (!args.taskId && operation === 'scan_results' && sourceScan(active))
+        assertActiveSearchUrl(active, args.url);
       let documents;
       if (
         db.template(a.templateId).recordOperations?.score &&
@@ -1921,6 +1936,18 @@ export function automationWorkflow({
             ...fields,
             criteria: Object.fromEntries(args.criteria.map((f) => [f.key, f.value])),
           };
+        if (['ranking', 'score_threshold'].some((key) => Object.hasOwn(plan.criteria, key))) {
+          // Check the criteria as they will be saved: in a chat, keys left out
+          // keep their values from the pending draft or the saved profile.
+          const a = db.get(id),
+            base = a.profileUpdate ? {...a, ...a.profileUpdate.plan} : a,
+            previous =
+              a.planDraft?.baseRevision === a.revision ? {...base, ...a.planDraft.plan} : base,
+            problem = rankingProblem(
+              isConversation(active) ? {...previous.criteria, ...plan.criteria} : plan.criteria,
+            );
+          if (problem) throw Error(problem + ' Nothing was saved; send the corrected plan.');
+        }
         if (addSources?.length || removeSources?.length)
           plan.sources = db.proposedSources(id, addSources, removeSources);
         result = isConversation(active)
@@ -2141,7 +2168,17 @@ export function automationWorkflow({
         const item = db.result(id, active.recordId),
           base = workspace && (await realpath(workspace));
         if (!base) throw Error('Workspace file directory not found');
-        const file = await realpath(path.resolve(base, args.filePath)),
+        const file = await realpath(path.resolve(base, args.filePath)).catch(async (error) => {
+            if (error.code !== 'ENOENT') throw error;
+            // The user removed or replaced the document after the proposal named it.
+            const names = db.store?.workspaces?.documentNames?.all(id) ?? new Map(),
+              current = (await listDocuments(base))
+                .filter((d) => !d.generated)
+                .map((d) => (names.has(d.path) ? `${d.path} (${names.get(d.path)})` : d.path));
+            throw Error(
+              `${args.filePath} no longer exists; the user removed it from this workspace. Do not retry it. Choose the matching document among the user's current documents: ${current.join('; ') || 'none'}.`,
+            );
+          }),
           relative = path.relative(base, file);
         if (
           relative.startsWith('..' + path.sep) ||
@@ -2348,7 +2385,11 @@ export function automationWorkflow({
           contactSpend = contactTask
             ? contactClick(db.activeRun(id, run.id), submitLabel, submitClick)
             : null;
-        if (submitClick && !contactTask) assertSubmitAllowed(db.activeRun(id, run.id), submitLabel);
+        if (submitClick && !contactTask) {
+          assertSubmitAllowed(db.activeRun(id, run.id), submitLabel);
+          const early = submitBeforeCaptcha(lastVerification, submitLabel);
+          if (early) throw Error(early);
+        }
         const beforeSubmit = submitClick ? (snapshots.current?.text ?? '') : '',
           beforeUrl = await handoffStart();
         snapshots.invalidate();
@@ -2467,6 +2508,21 @@ export function automationWorkflow({
           finishCoverLetter(db, id, active, args.status, args.summary);
         if (active.recordOperation === 'contacts')
           finishContactTask(db, id, active, args.status, args.summary);
+        // A CAPTCHA before anything was sent is asked about only once every
+        // other required field is filled. An unreadable form does not hold it.
+        if (
+          ['blocked', 'failed'].includes(args.status) &&
+          ['execute', 'prepare'].includes(active.recordOperation) &&
+          active.recordId &&
+          (!active.submission || submissionUnsent(active)) &&
+          (args.blocker?.category === 'verification' ||
+            (lastVerification?.state === 'required' &&
+              (!args.blocker || ['technical', 'site_problem'].includes(args.blocker.category))))
+        ) {
+          const form = await callBrowser(id, 'browser_inspect_form', {}, run.id).catch(() => null),
+            early = form && !form.isError && captchaQuestionTooEarly(fieldsBeforeCaptcha(form));
+          if (early) throw Error(early);
+        }
         return finishAutomationRun({
           db,
           id,

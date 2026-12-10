@@ -88,6 +88,9 @@ export function applicationFailureEvent(run, {release, environment, installId = 
     },
     extra: {
       reason: scrubText(run.blocker?.reason, 200),
+      // The agent's own reason when the app showed a generic one instead (an
+      // unconfirmed send): the cause the generic sentence hides.
+      agentReason: scrubText(run.blocker?.agentReason, 200) || null,
       // Without a blocker the app ended the run, so the summary is the app's text.
       summary: run.blocker ? '' : scrubText(run.summary, 200),
       toolFailure: run.toolFailure

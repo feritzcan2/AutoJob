@@ -207,9 +207,18 @@ export class WebTasks extends TaskRuns {
             db.scoringListingTexts?.delete(run.id);
           }
         },
-        closeFailed: (id, runId, error) => {
+        closeFailed: (id, runId, error, ending) => {
           const run = db.run(runId),
-            summary = 'The session could not be closed: ' + error.message;
+            closing = 'The session could not be closed: ' + String(error.message).slice(0, 300);
+          // The cause the run ended for (a start failure, a blocker) stays
+          // first, so it still names and groups the run; a repeated close
+          // failure replaces the earlier note.
+          const before = String((run.status === 'running' ? ending?.summary : run.summary) ?? '')
+            .replace(/\s*The session could not be closed: [\s\S]*$/, '')
+            .trim();
+          const summary = before
+            ? `${before}${/[.!?]$/.test(before) ? '' : '.'} ${closing}`
+            : closing;
           if (run.status === 'running') db.finish(id, runId, 'failed', summary);
           else db.putRun({...run, status: 'failed', summary});
           if (run.taskId) {
@@ -267,8 +276,12 @@ export class WebTasks extends TaskRuns {
             retainForAccess:
               db.get(id).sourceState?.[run.sourceUrl]?.accessRecovery?.runId === run.id,
             closeTabs,
-            // A completed or closed record needs no page any more, filled or not.
-            keepForms: !notEligible && !['completed', 'dismissed'].includes(record?.status),
+            // Only a record's own work can leave a filled form; a scan or trial
+            // fills none, and a completed or closed record needs no page any more.
+            keepForms:
+              Boolean(record) &&
+              !notEligible &&
+              !['completed', 'dismissed'].includes(record.status),
             runIds,
             pendingTabIds: pendingContexts.map((context) => context.tabId).filter(Boolean),
             pendingUrls: pendingContexts.map((context) => context.url).filter(Boolean),

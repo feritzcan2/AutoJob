@@ -958,7 +958,7 @@ export function onboardingScreen(api, {getCatalog, created, finish, chat, cancel
   };
   async function pickCv() {
     const owner = await prepare();
-    if (!(await api.pickDocument(owner))) return;
+    if (!(await api.pickDocument(owner, {cv: true}))) return;
     localStorage.setItem(flagKey(owner), 'cv');
     await load();
   }

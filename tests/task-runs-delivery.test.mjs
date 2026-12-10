@@ -150,3 +150,26 @@ test('a worker round ends with its own reason when other text replaced its messa
   assert.equal(f.runs.get('run').status, 'failed');
   assert.match(f.runs.get('run').summary, /received other text/);
 });
+
+test('an agent that closes before it works keeps the last lines of its screen', async () => {
+  const f = fixture({interactive: false});
+  await f.runtime.start('w', 'run', 'w1');
+  f.event({
+    event: 'eof',
+    screen: 'Welcome to the agent\n\n  Sign in with your account to continue   \n> 1. Sign in\n',
+  });
+  await wait(10);
+  assert.equal(
+    f.runs.get('run').agentScreen,
+    'Welcome to the agent\n  Sign in with your account to continue\n> 1. Sign in',
+  );
+});
+
+test('an agent that worked before it closed keeps no screen', async () => {
+  const f = fixture({interactive: false});
+  await f.runtime.start('w', 'run', 'w1');
+  f.event({event: 'state', state: 'Some(Working)'});
+  f.event({event: 'eof', screen: 'Bye'});
+  await wait(10);
+  assert.equal(f.runs.get('run').agentScreen, undefined);
+});

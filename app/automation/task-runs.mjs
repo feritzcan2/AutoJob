@@ -1,5 +1,13 @@
 import {workerKey} from './worker-key.mjs';
 import {providerLimitAttention} from '../agents/provider-limit.mjs';
+// The last lines of an agent terminal screen, enough to show a provider prompt.
+export const lastScreenLines = (screen) =>
+  String(screen ?? '')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter(Boolean)
+    .slice(-8)
+    .join('\n');
 // The app's own /compact ends the agent's turn, so every task kind needs a nudge.
 const COMPACTED_CONTINUATION =
   'The app compacted this conversation; the same task is still open. Continue from the current page and saved state. Do not repeat a submission or upload that already happened. When the task is done or blocked, call finish_automation_run.';
@@ -239,12 +247,7 @@ export class TaskRuns {
           ...this.policy.run(slot.run.id),
           deliveryFailure: {
             state: String(event.state),
-            screen: String(event.screen ?? '')
-              .split('\n')
-              .map((line) => line.trimEnd())
-              .filter(Boolean)
-              .slice(-8)
-              .join('\n'),
+            screen: lastScreenLines(event.screen),
           },
         };
         this.policy.save(slot.run);
@@ -258,8 +261,16 @@ export class TaskRuns {
         ).catch(() => {});
       }
     }
-    if (['eof', 'engine_exit'].includes(event.event) && !slot.completionRequested)
+    if (['eof', 'engine_exit'].includes(event.event) && !slot.completionRequested) {
+      // A session that closes before it ever worked is a provider problem
+      // (sign-in, a first-run prompt, a startup error): keep what it showed.
+      const screen = slot.seenWorking ? '' : lastScreenLines(event.screen);
+      if (screen) {
+        slot.run = {...this.policy.run(slot.run.id), agentScreen: screen};
+        this.policy.save(slot.run);
+      }
       void this.unreported(slot, 'exit');
+    }
   }
   // A chat turn must show the agent working. Input that never reached the
   // provider would otherwise leave the chat waiting for a reply forever.
@@ -352,7 +363,7 @@ export class TaskRuns {
         const worker = slot.worker ?? (await slot.ready?.catch(() => null));
         await worker?.close();
       } catch (error) {
-        this.policy.closeFailed?.(id, slot.run.id, error);
+        this.policy.closeFailed?.(id, slot.run.id, error, {status, summary});
         slot.finishing = false;
         this.changed(id);
         throw error;

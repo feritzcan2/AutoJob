@@ -614,6 +614,15 @@ async function uploadApprovedLetter(t, form) {
   const reserve = () =>
     flow.call(f.id, execute.id, 'reserve_automation_action', {itemId: f.item.id});
   await flow.call(f.id, execute.id, 'browser_inspect_form', {});
+  // A document the user removed after the proposal named it points to the current ones.
+  await assert.rejects(
+    flow.call(f.id, execute.id, 'browser_upload_document', {
+      ref: `letter-${inspections}`,
+      filePath: 'documents/removed.pdf',
+    }),
+    /documents\/removed\.pdf no longer exists.*current documents: .*CV\.pdf/,
+  );
+  assert.equal(uploaded, false);
   // Another file in the cover letter field does not count.
   await flow.call(f.id, execute.id, 'browser_upload_document', {
     ref: `letter-${inspections}`,

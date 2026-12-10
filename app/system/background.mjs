@@ -30,13 +30,15 @@ const firstLine = (text, max) => {
   return line.length > max ? line.slice(0, max - 1) + '…' : line;
 };
 
-// Keeps the app running after its window closes: a menu bar (tray) icon, no
+// Keeps the app running after its window closes while a task runs or a
+// question waits (an idle app quits): a menu bar (tray) icon, no
 // App Nap while work runs, an optional login item, question notifications
 // that take the answer directly and notifications for scans that hit a problem.
 export function startBackgroundMode({
   root,
   window,
   quitting,
+  quit,
   activity,
   workspaceTitle,
   answer,
@@ -76,7 +78,13 @@ export function startBackgroundMode({
   window().on('close', (event) => {
     if (quitting() || closingForUpdate) return;
     event.preventDefault();
+    // With no task running and no question waiting, closing the window quits the app.
+    const {running, questions} = activity();
     window().hide();
+    if (!running && !questions.size) {
+      quit();
+      return;
+    }
     // Only the menu bar icon stays; the Dock icon returns with the window.
     if (mac) app.dock?.hide();
     if (toldOnce || !Notification.isSupported()) return;

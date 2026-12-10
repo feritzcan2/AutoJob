@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use termloop_launch::GeneratedTerminalSubmission;
 
+use crate::composer_echo::{ComposerEcho, EchoWait, wait_for_composer_echo};
 use crate::unframed_paste;
 use termloop_terminal::{
     InputReadinessSnapshot, InputWriteFailure, OutputActivityDiagnostics, OutputSettlementEvidence,
@@ -23,6 +24,11 @@ const PROTOCOL_REPLY_SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(125);
 const MAX_PROTOCOL_REPLY_SETTLEMENT_WAITS: usize = 8;
 const PROVIDER_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const PROVIDER_ACK_AFTER_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound of the wait for Codex to draw the end of an unframed paste.
+const COMPOSER_ECHO_TIMEOUT: Duration = Duration::from_secs(8);
+/// Codex turns an Enter within 120 ms of the last pasted key into a newline;
+/// leave a margin after the end of the message first appears.
+const COMPOSER_ECHO_SUBMIT_GAP: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeneratedInputDeliveryState {
@@ -1075,6 +1081,9 @@ fn run_transport_delivery(plan: GeneratedInputTransportPlan) -> GeneratedInputTr
             return transport_result(outcome, diagnostics, None);
         }
     }
+    // Codex without bracketed paste collects the message as key presses; the
+    // submit waits until its composer shows the end of the message.
+    let mut composer_echo = None;
     let (paste_write, output_before_paste) = match prepared_paste {
         Some(prepared) => prepared,
         None => {
@@ -1100,6 +1109,20 @@ fn run_transport_delivery(plan: GeneratedInputTransportPlan) -> GeneratedInputTr
                         );
                     }
                 };
+            if settlement == GeneratedInputSettlement::CodexComposerRender
+                && !termloop_platform::host_uses_bracketed_paste_framing()
+            {
+                // Live output only: earlier screens may hold a similar message.
+                composer_echo = terminal
+                    .subscribe_with_replay_options(
+                        &session_id,
+                        runtime_epoch,
+                        0,
+                        termloop_terminal::MAX_IO_CHUNK_BYTES,
+                    )
+                    .ok()
+                    .map(|output| (output, ComposerEcho::new(submission.paste_input())));
+            }
             paste_started.store(true, Ordering::Release);
             let paste_write = match unframed_paste::write_paste(
                 &terminal,
@@ -1243,6 +1266,47 @@ fn run_transport_delivery(plan: GeneratedInputTransportPlan) -> GeneratedInputTr
             diagnostics,
             Some(&output_at_write_start),
         );
+    }
+    if let Some((mut output, mut echo)) = composer_echo {
+        // A missing echo keeps the earlier behaviour: submit once, and the
+        // acknowledgement wait and its retry handle a lost Enter.
+        let wait = wait_for_composer_echo(
+            &mut output,
+            &mut echo,
+            &cancel_submit,
+            COMPOSER_ECHO_TIMEOUT,
+        );
+        match wait {
+            EchoWait::Seen { already: true } | EchoWait::TimedOut => {}
+            EchoWait::Seen { already: false } => std::thread::sleep(COMPOSER_ECHO_SUBMIT_GAP),
+            EchoWait::Cancelled => {
+                return transport_result(
+                    GeneratedInputTransportOutcome::Blocked(
+                        GeneratedInputDeliveryFailure::ComposerUnavailable,
+                    ),
+                    diagnostics,
+                    Some(&output_at_write_start),
+                );
+            }
+            EchoWait::Closed => {
+                return transport_result(
+                    GeneratedInputTransportOutcome::Failed(
+                        GeneratedInputDeliveryFailure::TerminalClosed,
+                    ),
+                    diagnostics,
+                    Some(&output_at_write_start),
+                );
+            }
+        }
+        if cancel_submit.load(Ordering::Acquire) {
+            return transport_result(
+                GeneratedInputTransportOutcome::Blocked(
+                    GeneratedInputDeliveryFailure::ComposerUnavailable,
+                ),
+                diagnostics,
+                Some(&output_at_write_start),
+            );
+        }
     }
     let retry_readiness_baseline = terminal
         .input_readiness_snapshot(&session_id, runtime_epoch)

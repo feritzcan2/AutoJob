@@ -122,6 +122,41 @@ test('login needs visible authentication evidence and never uses a truncated str
   assert.throws(() => validateLoginQuestion(truncated, proof), /no sign-in form/);
 });
 
+const zoho = (url) => ({
+  ...page(
+    'Autofill Application\nPlease sign in to apply with Startup Talents\nFirst Name\nLast Name *\nMobile\nEmail\nCity\nCancel\nSubmit Application',
+    {
+      passwordFields: [],
+      controls: ['First Name', 'Last Name *', 'Mobile', 'Email', 'City'].map((label) => ({
+        label,
+        role: 'textbox',
+        visible: true,
+      })),
+    },
+  ),
+  url,
+});
+
+for (const url of [
+  'https://careers.example.test/jobs/Careers/5593?utm_source=board',
+  'https://example.org/apply#form',
+])
+  test(`an optional "sign in to apply" prompt above an open form is not a barrier: ${url}`, () => {
+    assert.throws(() => validateLoginQuestion(zoho(url), proof), /open form/);
+    // Fill fields alone (no controls list) count the same way.
+    const fills = page('Please sign in to apply\nName\nEmail\nPhone\nSubmit', {
+      passwordFields: [],
+      fillFields: [{label: 'Name'}, {label: 'Email'}, {label: 'Phone'}],
+    });
+    assert.throws(() => validateLoginQuestion(fills, proof), /open form/);
+    // An email-first sign-in step is still a barrier.
+    const step = page('Please sign in to continue\nEmail\nNext', {
+      passwordFields: [],
+      controls: [{label: 'Email', role: 'textbox', visible: true}],
+    });
+    assert.equal(validateLoginQuestion(step, proof).kind, 'login');
+  });
+
 test('login proof must come from a current fully rendered page', () => {
   assert.equal(validateLoginQuestion(page(login), proof).kind, 'login');
   assert.throws(
@@ -171,6 +206,7 @@ function fixture(t) {
   db.skipTrial(a.id);
   const run = db.begin(a.id, 'run');
   let content = login,
+    extra = {},
     reads = 0;
   const browser = {
     call: async () => {
@@ -179,7 +215,8 @@ function fixture(t) {
         content: [
           {
             type: 'text',
-            text: 'Page URL: https://portal.test/login\n' + JSON.stringify({text: content}),
+            text:
+              'Page URL: https://portal.test/login\n' + JSON.stringify({text: content, ...extra}),
           },
         ],
       };
@@ -190,8 +227,9 @@ function fixture(t) {
     db,
     id: a.id,
     call: (name, args = {}) => flow.call(a.id, run.id, name, args),
-    setContent: (text) => {
+    setContent: (text, fields = {}) => {
       content = text;
+      extra = fields;
     },
     reads: () => reads,
   };
@@ -277,4 +315,25 @@ test('an existing open login question is reused when the run closes blocked', as
   const questions = f.db.get(f.id).questions;
   assert.equal(questions.length, 1);
   assert.equal(questions[0].id, asked.id);
+});
+
+test('a run blocked on an open form with an optional sign-in prompt keeps its own question', async (t) => {
+  const f = fixture(t);
+  f.setContent(
+    'Please sign in to apply with Startup Talents\nFirst Name\nLast Name\nEmail\nSubmit Application',
+    {
+      passwordFields: [],
+      controls: ['First Name', 'Last Name', 'Email'].map((label) => ({
+        label,
+        role: 'textbox',
+        visible: true,
+      })),
+    },
+  );
+  await f.call('browser_open', {url: 'https://careers.example.test/jobs/42'});
+  await f.call('finish_automation_run', {
+    status: 'blocked',
+    summary: 'A required answer is missing.',
+  });
+  assert.equal((f.db.get(f.id).questions ?? []).length, 0);
 });

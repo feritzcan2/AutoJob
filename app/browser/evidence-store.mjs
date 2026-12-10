@@ -30,8 +30,18 @@ export class BrowserEvidenceStore {
       ].slice(-100),
     );
   }
+  // A canonical that several distinct addresses claim is a shared page link,
+  // not the identity of one listing.
   aliases(run, url) {
-    return (this.identities.get(scope(run)) ?? [])
+    const rows = this.identities.get(scope(run)) ?? [],
+      claims = (canonical) =>
+        new Set(
+          rows
+            .filter((r) => sameUrl(r.canonicalUrl, canonical))
+            .map((r) => listingIdentity(r.url)?.key ?? r.url),
+        ).size;
+    return rows
+      .filter((p) => claims(p.canonicalUrl) === 1)
       .filter((p) => sameUrl(p.url, url) || sameUrl(p.canonicalUrl, url))
       .flatMap((p) => [p.url, p.canonicalUrl]);
   }

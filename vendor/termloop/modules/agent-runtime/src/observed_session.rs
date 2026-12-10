@@ -77,7 +77,7 @@ impl ObservedSession {
         mcp: Option<termloop_launch::McpConnection<'_>>,
         launch: &mut LaunchPayload,
         executable_directory: Option<&std::path::Path>,
-    ) -> Result<(), crate::PreparationError> {
+    ) -> Result<(), crate::PreparationFailure> {
         self.start_codex_with_project_trust(
             cwd,
             directory,
@@ -99,7 +99,7 @@ impl ObservedSession {
         launch: &mut LaunchPayload,
         executable_directory: Option<&std::path::Path>,
         trust: termloop_launch::CodexProjectTrust,
-    ) -> Result<(), crate::PreparationError> {
+    ) -> Result<(), crate::PreparationFailure> {
         let (sender, receiver) = channel();
         let mut runtime = crate::codex::start_codex_runtime_with_executable_directory(
             &self.id,
@@ -120,23 +120,33 @@ impl ObservedSession {
                     .warm_thread_history(request.native_thread_id())
                     .map_err(|error| match error {
                         termloop_agents::CodexThreadHistoryProbeError::Damaged => {
-                            crate::PreparationError::ProviderHistoryDamaged
+                            crate::PreparationFailure::from(
+                                crate::PreparationError::ProviderHistoryDamaged,
+                            )
                         }
                         termloop_agents::CodexThreadHistoryProbeError::Unavailable => {
-                            crate::PreparationError::ProviderRejected
+                            crate::PreparationFailure::new(
+                                crate::PreparationError::ProviderRejected,
+                                "the thread history to resume is unavailable",
+                            )
                         }
                     })?;
                 runtime.prepare_resume_permissions(launch)?;
             }
             launch
                 .bind_codex_app_server_endpoint(runtime.endpoint())
-                .map_err(|_| crate::PreparationError::ProviderRejected)
+                .map_err(|_| {
+                    crate::PreparationFailure::new(
+                        crate::PreparationError::ProviderRejected,
+                        "the App Server endpoint could not be bound to the launch",
+                    )
+                })
         })();
-        if let Err(error) = preparation {
+        if let Err(failure) = preparation {
             return Err(if runtime.reap().is_err() {
-                crate::PreparationError::RuntimeOwnershipUncertain
+                failure.with_error(crate::PreparationError::RuntimeOwnershipUncertain)
             } else {
-                error
+                failure
             });
         }
         self.codex = Some(runtime);

@@ -23,8 +23,12 @@ fn now()->u64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
 struct Engine {profile:bool, provider:String, compact:Option<compact::Delivery>, manual_draft:bool, compact_input_uncertain:bool, terminal:TerminalService, observed:Option<ObservedSession>, id:String, output:Option<tokio::task::JoinHandle<()>>, cursor:startup_cursor::StartupCursor, resubmit:Option<resubmit::Resubmit>}
 impl Engine {
     fn stop(&mut self)->Result<(),String>{
-        if !self.id.is_empty(){self.terminal.terminate(&self.id).map_err(|e|e.to_string())?;}
-        if let Some(mut runtime)=self.observed.take(){runtime.close().map_err(|e|e.to_string())?;}
+        // The provider TUI and the Codex App Server are separate process trees;
+        // failing to end one must not leave the other running.
+        let terminal=if self.id.is_empty(){Ok(())}else{self.terminal.terminate(&self.id).map_err(|e|e.to_string())};
+        let runtime=match self.observed.as_mut(){Some(runtime)=>runtime.close().map_err(|e|e.to_string()),None=>Ok(())};
+        terminal.and(runtime)?;
+        self.observed=None;
         if let Some(task)=self.output.take(){task.abort();}
         self.profile=false;self.id.clear();self.compact=None;self.resubmit=None;self.manual_draft=false;self.compact_input_uncertain=false;Ok(())
     }
@@ -37,7 +41,8 @@ impl Engine {
         let idle=self.compact.is_none()&&!self.manual_draft&&matches!(runtime.observation().map(|o|o.state),Some(termloop_agents::AgentState::Idle|termloop_agents::AgentState::Interrupted));
         let now=std::time::Instant::now();
         match self.resubmit.get_or_insert_with(||resubmit::Resubmit::new(now)).step(now,idle){
-            resubmit::Step::Press=>{let written=self.terminal.input_atomic_receipted_if_protocol_settled(&self.id,1,b"\r").is_ok();emit(json!({"event":"delivery","sessionId":self.id,"state":"SubmitRepeated","written":written}));}
+            // Only an Enter the terminal confirms writing counts as a press.
+            resubmit::Step::Press=>{let written=self.terminal.input_atomic_receipted_if_protocol_settled(&self.id,1,b"\r").is_ok_and(|write|tokio::task::block_in_place(||write.wait(std::time::Duration::from_millis(500)).is_ok()));if !written{if let Some(resubmit)=self.resubmit.as_mut(){resubmit.unwritten();}}emit(json!({"event":"delivery","sessionId":self.id,"state":"SubmitRepeated","written":written}));}
             resubmit::Step::Report=>emit(json!({"event":"delivery_failed","sessionId":self.id,"state":format!("{delivery:?}")})),
             resubmit::Step::Wait=>{}
         }
@@ -105,6 +110,7 @@ impl Engine {
                 let hook_endpoint=format!("{}/agent-observation",field(v,"endpoint")?.trim_end_matches("/mcp"));
                 request.observation=Some(AgentObservationLaunch{session_id:id,endpoint:&hook_endpoint,token:runtime.token(),transport:if let Some(ref settings)=settings{match settings.delivery {termloop_agents::ProviderHookSettingsDelivery::InlineSettings=>AgentObservationLaunchTransport::InlineSettings{content:&settings.content,inspectable_content:&settings.inspectable_content},termloop_agents::ProviderHookSettingsDelivery::EnvironmentSettingsPath{variable}=>AgentObservationLaunchTransport::EnvironmentSettingsPath{variable,path:observation_path,content:&settings.content,inspectable_content:&settings.inspectable_content}}}else{AgentObservationLaunchTransport::DaemonOwnedBridge{endpoint:termloop_launch::CODEX_APP_SERVER_RUNTIME_PLACEHOLDER}}});
                 let mut launch=termloop_launch::resolve(request).map_err(|e|e.to_string())?.into_payload();
+                // A failed start reads "<error>" or "<error>: <stage and provider stderr>".
                 if provider=="codex"{runtime.start_codex_with_project_trust(cwd,Path::new(directory),Some(mcp),&mut launch,None,project_trust).map_err(|e|e.to_string())?;}
                 if let (Some(rows),Some(cols))=(v["rows"].as_u64(),v["cols"].as_u64()){
                     if rows<=1024 && cols<=4096 {

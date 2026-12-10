@@ -24,11 +24,13 @@ export function asksForLogin(question) {
     text,
   );
 }
-function credentialField(page, text) {
-  let value;
+function structured(page) {
   try {
-    value = JSON.parse(page.text.replace(/^Page URL: [^\n]+\n/, ''));
+    return JSON.parse(page.text.replace(/^Page URL: [^\n]+\n/, ''));
   } catch {}
+}
+function credentialField(page, text) {
+  const value = structured(page);
   const password = /(?:\bpassword\b|\bpasswort\b|parola|şifre)/iu,
     code = /(?:verification code|one[- ]time (?:code|password)|doğrulama kodu)/iu;
   const visible = (field) => field.visible !== false;
@@ -45,6 +47,18 @@ function credentialField(page, text) {
     ? value.controls.some((c) => visible(c) && c.role === 'textbox' && code.test(c.label ?? ''))
     : code.test(text);
   return hasPassword || hasCode;
+}
+// Visible text inputs the page offers without an account. A login step shows
+// at most an email or username field; an application form shows several.
+function openFormFields(page) {
+  const value = structured(page);
+  const fill = Array.isArray(value?.fillFields) ? value.fillFields.length : 0;
+  const controls = Array.isArray(value?.controls)
+    ? value.controls.filter(
+        (c) => c.visible !== false && ['textbox', 'combobox', 'spinbutton'].includes(c.role),
+      ).length
+    : 0;
+  return Math.max(fill, controls);
 }
 export function validateLoginQuestion(page, proof) {
   if (page.readiness?.loading)
@@ -72,6 +86,10 @@ export function validateLoginQuestion(page, proof) {
   const gate =
     /(?:must|need to|please|required to)\s+(?:log\s*in|sign\s*in)\b|\b(?:log\s*in|sign\s*in)\s+to\s+(?:continue|apply|access)|(?:giriş yapmanız|oturum açmanız)\s+gerekiyor|(?:devam etmek|başvurmak)\s+için\s+(?:giriş|oturum)|bitte\s+(?:einloggen|anmelden)|(?:scan|scanne).{0,40}qr.{0,40}(?:log\s*in|sign\s*in|anmeld)/iu.test(
       text,
+    );
+  if (!(field && form) && gate && openFormFields(page) >= 3)
+    throw Error(
+      'The current page shows an open form without a password or code field. A "sign in to apply" prompt beside it is optional; fill the form instead of asking the user to sign in.',
     );
   if (!gate && !(field && form))
     throw Error(

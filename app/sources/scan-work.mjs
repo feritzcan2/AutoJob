@@ -2,7 +2,7 @@
 import {webUrl, boundedText} from '../templates/catalog.mjs';
 import {validateScanCompletion} from './scan.mjs';
 import {siteKey} from '../browser/site-access.mjs';
-import {searchLabel} from './recipe.mjs';
+import {searchLabel, replayMatches} from './recipe.mjs';
 
 export function scanWork(run) {
   if (run.scan?.work) return structuredClone(run.scan.work);
@@ -154,13 +154,50 @@ export function scanWorkSummary(run) {
     queue: scanQueue(run),
   };
 }
+const completedSearchError = (work) =>
+  Error(
+    work.searches.every((s) => s.status === 'completed')
+      ? 'This search is complete and so is every other saved search. Empty the pending queue, then call finish_automation_run.'
+      : 'This search is complete; choose a remaining search.',
+  );
+// The saved search whose address a results page extends (a later page or a
+// site-added token), the one with the most fixed parameters when several do.
+export function scanSearchForUrl(work, url) {
+  const params = (s) => {
+    try {
+      return [...new URL(s.url).searchParams].length;
+    } catch {
+      return -1;
+    }
+  };
+  return (
+    work.searches
+      .filter((s) => s.url && replayMatches({searches: [{url: s.url}]}, url))
+      .sort((a, b) => params(b) - params(a))[0] ?? null
+  );
+}
+// Pages are counted for the active search, so a results page of another
+// saved search would close the active one with the wrong evidence and leave
+// the other unscanned.
+export function assertActiveSearchUrl(run, url) {
+  const work = run.scan?.work;
+  if (!work || work.searches.length < 2 || typeof url !== 'string') return;
+  const active = activeSearch(work);
+  if (!active || (active.url && replayMatches({searches: [{url: active.url}]}, url))) return;
+  const owner = scanSearchForUrl(work, url);
+  if (!owner || owner.id === active.id) return;
+  throw Error(
+    owner.status === 'completed'
+      ? `This address belongs to the completed search "${owner.label}". Continue the active search "${active.label}"${active.url ? ` (${active.url})` : ''}.`
+      : `This address belongs to the saved search "${owner.label}", but "${active.label}" is active. Finish the active search first${active.url ? ` (${active.url})` : ''} and close it with complete_scan_search; the app then makes "${owner.label}" active.`,
+  );
+}
 export function reportWorkPage(run, pageProgress) {
   const work = scanWork(run),
     search = activeSearch(work),
     previous = search.pageProgress;
   // A lower page can be visited to recover access. It is not a new checkpoint.
-  if (search.status === 'completed')
-    throw Error('This search is complete; choose a remaining search.');
+  if (search.status === 'completed') throw completedSearchError(work);
   const revisiting = Boolean(previous && pageProgress.currentPage < previous.currentPage);
   if (!revisiting) {
     search.pageProgress = pageProgress;
@@ -298,6 +335,13 @@ export function scanStats(scan) {
 export function completeScanSearch(run, completion, evidenceUrl) {
   const work = scanWork(run),
     search = activeSearch(work);
+  // A search closed earlier (possibly in an earlier run) stays closed; its old
+  // page position is not checked again against this run's plan.
+  if (search.status === 'completed' && !search.pendingUrls.length) {
+    const next = work.searches.find((s) => s.status !== 'completed');
+    if (next) work.activeSearchId = next.id;
+    return work;
+  }
   if (search.pendingUrls.length)
     throw Error(
       `${search.pendingUrls.length} addresses are still pending; the search cannot be completed.`,

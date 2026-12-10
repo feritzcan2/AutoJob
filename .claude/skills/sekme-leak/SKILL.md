@@ -11,7 +11,8 @@ app closes tabs when a run finishes (`afterFinish` in `app/automation/web-templa
 when the user skips, marks applied or deletes a record (`closeRecordTabs`, `closeAll`,
 matched by run and by `record:<id>` label; `closeEndedRecordTabs` in `services.mjs`
 repeats this on every Chrome connection and every 5 minutes, so a close missed while
-Chrome was away still happens, and also closes stopped applications after 3 h — see
+Chrome was away still happens; it also runs right after every application run, so a
+stopped application with no queued task and no question closes its tabs at once — see
 `closableRecordIds` in `app/browser/tab-audit.mjs`), for
 Chrome error tabs, when a workspace is deleted (`resetCandidate(id, {closeTabs: true})`),
 and on quit (`browser.close({closeTabs: true})`; a killed app closes nothing, its tabs are
@@ -43,8 +44,8 @@ It reads three things and changes nothing:
 | verdict | meaning | reasons |
 | --- | --- | --- |
 | `keep` | still has work | `home`, `spare`, `run_running`, `question`, `verification`, `record_prepared/executing/uncertain`, `record_task_open`, `task_open`, `source_resume_<status>` (next run of that source reuses or closes it), `user_tab` |
-| `leak` | a rule should already have closed it | `run_missing`, `record_missing`, `record_completed/dismissed`, `newer_source_run_completed`, `source_finished`, `spare_not_blank`, a completed run (`run_completed`, `record_found_run_completed`) |
-| `stale` | kept on purpose, no queued work; record tabs of a stopped application (`found`, no task, no question) auto-close `STALE_RECORD_TAB_MS` (3 h) after the run ended — one still open later is a leak | `record_found_run_blocked/failed/interrupted` with no open task, `no_run_label` |
+| `leak` | a rule should already have closed it | `run_missing`, `record_missing`, `record_completed/dismissed`, `record_found_run_blocked/failed/interrupted` (stopped application, no open task, no question), `newer_source_run_completed`, `source_finished`, `spare_not_blank`, a completed run (`run_completed`, `record_found_run_completed`) |
+| `stale` | kept on purpose, no queued work | `no_run_label`, a non-record run that is not completed |
 
 **Orphans** are Chrome tabs in an AutoJob window (one holding a
 `127.0.0.1:<port>/jev/<id>/home` page) that no workspace tracks, and home pages of

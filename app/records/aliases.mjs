@@ -6,7 +6,8 @@ import {recordUrlKey} from './identity.mjs';
 export function observedRecordAliases(db, owner, run, url) {
   const key = recordUrlKey(url),
     aliases = [url, ...(db.browserEvidence?.aliases(run, url) ?? [])];
-  const searchId = run.scan?.work?.activeSearchId ?? 'default';
+  const searchId = run.scan?.work?.activeSearchId ?? 'default',
+    reads = [];
   for (const task of db.jevTasks.list(owner, run.taskId ?? run.id)) {
     if (task.input.operation !== 'collect_details' || (task.searchId ?? 'default') !== searchId)
       continue;
@@ -26,11 +27,23 @@ export function observedRecordAliases(db, owner, run, url) {
       } catch {
         continue;
       }
-      const urls = [item.url, ...(item.aliases ?? []), page.url, page.canonicalUrl].filter((u) =>
+      reads.push({item, page});
+    }
+  }
+  // A canonical that several distinct listings claim is a shared page link,
+  // not the identity of one listing.
+  const claims = new Map();
+  for (const {item, page} of reads) {
+    const canonical = recordUrlKey(page.canonicalUrl);
+    if (canonical)
+      claims.set(canonical, (claims.get(canonical) ?? new Set()).add(recordUrlKey(item.url)));
+  }
+  for (const {item, page} of reads) {
+    const canonical = claims.get(recordUrlKey(page.canonicalUrl))?.size === 1 && page.canonicalUrl,
+      urls = [item.url, ...(item.aliases ?? []), page.url, canonical].filter((u) =>
         recordUrlKey(u),
       );
-      if (urls.some((u) => recordUrlKey(u) === key)) aliases.push(...urls);
-    }
+    if (urls.some((u) => recordUrlKey(u) === key)) aliases.push(...urls);
   }
   return [...new Set(aliases.filter((u) => recordUrlKey(u)))];
 }

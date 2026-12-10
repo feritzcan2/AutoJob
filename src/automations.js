@@ -754,7 +754,7 @@ export function automationsPage(
     const files = el('section');
     files.dataset.automationPane = 'files';
     files.innerHTML =
-      '<div class="section-title"><h2>Files</h2><span>The workspace’s documents</span></div><label class="cover-letter-auto"><input type="checkbox" id="cover-letter-auto-approve"><span>Accept cover letters automatically<small>The application continues as soon as the cover letter agent saves a letter. Letters already waiting for review still need your approval.</small></span></label><label class="cover-letter-auto cover-letter-file"><span>Cover letter for every application<small>Choose a cover letter you added to upload it as it is to every application. No letter is written for each listing then.</small></span><select id="cover-letter-file"></select></label><div class="cover-letter-review" hidden></div><h3 class="file-group-title">User uploaded files</h3><div id="automation-file-list"></div><h3 class="file-group-title">Agent generated files</h3><div id="automation-generated-file-list"></div>';
+      '<div class="section-title"><h2>Files</h2><span>The workspace’s documents</span></div><label class="cover-letter-auto"><input type="checkbox" id="cover-letter-auto-approve"><span>Accept cover letters automatically<small>The application continues as soon as the cover letter agent saves a letter. Letters already waiting for review still need your approval.</small></span></label><label class="cover-letter-auto cover-letter-file"><span>CV for every application<small>Choose the CV you added. Applications upload it to every CV field, and no other file goes there.</small></span><select id="cv-file"></select></label><label class="cover-letter-auto cover-letter-file"><span>Cover letter for every application<small>Choose a cover letter you added to upload it as it is to every application. No letter is written for each listing then.</small></span><select id="cover-letter-file"></select></label><div class="cover-letter-review" hidden></div><h3 class="file-group-title">User uploaded files</h3><div id="automation-file-list"></div><h3 class="file-group-title">Agent generated files</h3><div id="automation-generated-file-list"></div>';
     coverLetters = coverLetterReview(files.querySelector('.cover-letter-review'), api, {refresh});
     const autoApprove = files.querySelector('#cover-letter-auto-approve');
     autoApprove.onchange = async () => {
@@ -769,19 +769,22 @@ export function automationsPage(
         autoApprove.disabled = false;
       }
     };
-    const letterFile = files.querySelector('#cover-letter-file');
-    letterFile.onchange = async () => {
-      letterFile.disabled = true;
-      try {
-        await api.setCoverLetterFile(selected, letterFile.value || null);
-        await refresh();
-      } catch (error) {
-        notice(error.message);
-        await refresh();
-      } finally {
-        letterFile.disabled = false;
-      }
+    const chooser = (select, save) => {
+      select.onchange = async () => {
+        select.disabled = true;
+        try {
+          await save(selected, select.value || null);
+          await refresh();
+        } catch (error) {
+          notice(error.message);
+          await refresh();
+        } finally {
+          select.disabled = false;
+        }
+      };
     };
+    chooser(files.querySelector('#cv-file'), api.setCvFile);
+    chooser(files.querySelector('#cover-letter-file'), api.setCoverLetterFile);
     files.querySelector('.section-title').append(
       button('Add document', async () => {
         await api.pickDocument(selected);
@@ -1531,24 +1534,30 @@ export function automationsPage(
     sourcePanel.update(data, selected);
     coverLetters.update(data);
     find('#cover-letter-auto-approve').checked = data.automation.coverLetterAutoApprove === true;
-    const letterFile = find('#cover-letter-file'),
-      chosen = data.automation.coverLetterFile ?? '';
-    if (document.activeElement !== letterFile) {
-      const options = [['', 'Write a letter for each listing']];
+    // The user's own documents to choose from; a chosen one that was removed
+    // stays visible so the user sees it.
+    const fillChooser = (select, chosen, empty) => {
+      if (document.activeElement === select) return;
+      const options = [['', empty]];
       for (const doc of data.documents.filter((d) => !d.generated))
         options.push([doc.path.split('\\').join('/'), doc.displayName ?? doc.name]);
-      // A chosen letter that was removed stays visible so the user sees it.
       if (chosen && !options.some(([value]) => value === chosen))
         options.push([chosen, chosen + ' (missing)']);
-      letterFile.replaceChildren(
+      select.replaceChildren(
         ...options.map(([value, label]) => {
           const option = el('option', label);
           option.value = value;
           return option;
         }),
       );
-      letterFile.value = chosen;
-    }
+      select.value = chosen;
+    };
+    fillChooser(find('#cv-file'), data.automation.cvFile ?? '', 'Not chosen: the agent picks it');
+    fillChooser(
+      find('#cover-letter-file'),
+      data.automation.coverLetterFile ?? '',
+      'Write a letter for each listing',
+    );
     // Agent generated files (generated/) are kept apart from the user's own
     // documents; agents never read them as profile documents.
     // A cover letter names the application it was written for.
@@ -1640,6 +1649,19 @@ export function automationsPage(
             }),
           );
         actions.append(button('Open ↗', () => api.openDocument(selected, doc.path)));
+        if (rename)
+          actions.append(
+            button('Remove', async () => {
+              if (
+                !confirm(
+                  `Remove ${doc.displayName ?? doc.name}? Agents no longer read it and the file is deleted from this workspace.`,
+                )
+              )
+                return;
+              await api.removeDocument(selected, doc.path);
+              await refresh();
+            }),
+          );
         row.append(name, actions);
         files.append(row);
         if (rename && renaming?.path === doc.path) renameForm(row, doc, focus);

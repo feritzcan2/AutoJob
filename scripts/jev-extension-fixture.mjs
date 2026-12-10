@@ -75,7 +75,8 @@ export async function launchPlainExtensionChrome(directory, {url = 'about:blank'
     openUrl,
     extensionInstalled: async () => true,
     // app/jev/chrome.mjs activateChrome, for this test browser.
-    activateChrome: () => activateChrome({findChromeImpl: async () => executable}),
+    activateChrome: (activate) =>
+      activateChrome(activate, {findChromeImpl: async () => executable}),
     get opened() {
       return opened;
     },

@@ -435,6 +435,19 @@ impl TerminalSubscription {
             .sum()
     }
 
+    /// Non-blocking receive for synchronous observers; `Ok(None)` means no
+    /// event is pending yet.
+    pub fn try_recv(&mut self) -> Result<Option<TerminalEvent>, broadcast::error::TryRecvError> {
+        if let Some(event) = self.replay.pop_front() {
+            return Ok(Some(event));
+        }
+        match self.live.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(broadcast::error::TryRecvError::Empty) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub async fn recv(&mut self) -> Result<TerminalEvent, broadcast::error::RecvError> {
         Ok(self.recv_delivery().await?.event)
     }

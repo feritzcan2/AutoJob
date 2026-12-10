@@ -292,3 +292,35 @@ test('the page receives the display name with the original bytes; unnamed files 
   await (await chooser).setFiles(await uploadFile(file, 'Omar Rashad - Resume.pdf'));
   assert.equal((await received()).name, 'Omar Rashad - Resume.pdf');
 });
+
+test('removing deletes only a document the user added and forgets its name', async (t) => {
+  const f = await fixture(t);
+  const removed = [];
+  const driver = f.documents.workspaces.template;
+  f.documents.workspaces.template = () => ({
+    ...driver(),
+    documentRemoved: (id, document) => removed.push({id, ...document}),
+  });
+  const old = await f.add('Old CV.pdf', 'old'),
+    kept = await f.add('New CV.pdf', 'new'),
+    relative = path.relative(f.root, old).split(path.sep).join('/');
+  await f.documents.remove(f.id, relative);
+  await assert.rejects(stat(old), {code: 'ENOENT'});
+  assert.equal(await readFile(kept, 'utf8'), 'new');
+  assert.equal(f.named(old), null);
+  assert.deepEqual(removed, [{id: f.id, relative, name: 'Old CV.pdf'}]);
+  assert.deepEqual(
+    (await f.documents.list(f.id)).map((d) => d.displayName),
+    ['New CV.pdf'],
+  );
+  await assert.rejects(f.documents.remove(f.id, relative), /ENOENT/);
+  await writeFile(path.join(f.base, 'outside.pdf'), 'outside');
+  await assert.rejects(f.documents.remove(f.id, '../outside.pdf'), /cannot be displayed/);
+  await mkdir(path.join(f.root, 'generated'), {recursive: true});
+  await writeFile(path.join(f.root, 'generated', 'letter.pdf'), 'letter');
+  await assert.rejects(
+    f.documents.remove(f.id, 'generated/letter.pdf'),
+    /Only documents you added/,
+  );
+  assert.equal(await readFile(path.join(f.root, 'generated', 'letter.pdf'), 'utf8'), 'letter');
+});

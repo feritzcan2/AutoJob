@@ -672,7 +672,10 @@ test('focusing a Jev tab selects it and raises its window through the tabs and w
   });
   assert.match(missing.error.message, /No target/);
   // The browser's focus() uses the extension, not Page.bringToFront.
-  const jev = new JevBrowser('/unused', {connection: 'existing'});
+  const jev = new JevBrowser('/unused', {
+    connection: 'existing',
+    activateChrome: (activate) => activate(),
+  });
   jev.transport = transport;
   let pageFront = 0;
   await jev.bringToFront({id: home, page: {bringToFront: async () => pageFront++}});
@@ -714,6 +717,46 @@ test('cancelling the Chrome infobar ends the connection and waits for an explici
   connections.prepare('candidate', {force: true});
   await flush();
   assert.equal(attempts, 2);
+});
+
+test('a new tab of an owned tab that cannot be attached is closed, not left untracked', async (t) => {
+  const {extension, transport, call} = await transportFixture(t);
+  await call({id: 1, method: 'Target.setAutoAttach', params: {autoAttach: true}});
+  const {windowId, targetId: home} = await transport.createWindow('about:blank');
+  const popup = extension.addTab({
+    windowId,
+    openerTabId: transport.targets.get(home).tabId,
+    url: 'https://jobs.example/apply',
+  });
+  const attach = extension.handle;
+  extension.handle = function (socket, message) {
+    if (message.method === 'debugger.attach' && message.params.tabId === popup.id) {
+      socket.send(JSON.stringify({id: message.id, error: {code: -32000, message: 'denied'}}));
+      return;
+    }
+    return attach.call(this, socket, message);
+  };
+  extension.emit(extension.sockets.at(-1), {event: 'tabs.created', tab: popup});
+  for (let i = 0; i < 50 && extension.tabs.has(popup.id); i++) await flush();
+  assert.equal(extension.tabs.has(popup.id), false);
+  assert.equal(transport.owned.has(popup.target), false);
+});
+
+test('a tab whose debugger session Chrome ended on its own is closed, not left untracked', async (t) => {
+  const {extension, transport, call} = await transportFixture(t);
+  await call({id: 1, method: 'Target.setAutoAttach', params: {autoAttach: true}});
+  const {targetId} = await transport.createWindow('about:blank');
+  const tabId = transport.targets.get(targetId).tabId;
+  const destroyed = new Promise((resolve) => (transport.onTargetDestroyed = resolve));
+  extension.emit(extension.sockets.at(-1), {
+    event: 'debugger.detach',
+    tabId,
+    reason: 'target_closed',
+  });
+  assert.equal(await destroyed, targetId);
+  assert.equal(extension.tabs.has(tabId), false);
+  assert.equal(transport.targets.has(targetId), false);
+  assert.equal(transport.connected, true);
 });
 
 test('an extension that drops the socket while connecting fails the connection and frees the queue', async (t) => {

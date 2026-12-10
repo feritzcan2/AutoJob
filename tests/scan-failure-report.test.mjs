@@ -312,3 +312,56 @@ test('an undelivered task message reports the scrubbed end of the agent screen',
   );
   assert.equal(JSON.stringify(event).includes('person@example.com'), false);
 });
+
+test('the agent screen travels with the event without the account folder', () => {
+  const event = scanFailureEvent(
+    {
+      id: 'r1',
+      kind: 'trial',
+      status: 'blocked',
+      sourceUrl: 'https://catalog.test/jobs',
+      summary: 'The agent stopped 5 times in a row without saving progress or reporting.',
+      stop: {kind: 'technical', evidence: 'Starting'},
+      agentScreen: 'Sign in to continue\nC:\\Users\\Someone\\.agent\\config.toml\n/home/someone/x',
+    },
+    {release: '1.0.0', environment: 'production'},
+  );
+  assert.equal(
+    event.extra.agentScreen,
+    'Sign in to continue C:\\Users\\[user]\\.agent\\config.toml /home/[user]/x',
+  );
+  assert.equal(
+    scanFailureEvent(
+      {id: 'r2', kind: 'run', status: 'failed', sourceUrl: 'https://catalog.test/'},
+      {},
+    ).extra.agentScreen,
+    null,
+  );
+});
+
+test('a start error detail travels scrubbed in extra without changing the grouping', () => {
+  const head =
+    'The agent CLI was found, but its app server stopped right after it started. Start the workspace again.';
+  const event = (summary) =>
+    scanFailureEvent(
+      {id: 'run-1', kind: 'run', status: 'failed', sourceUrl: source, summary},
+      {release: '1.0.0', environment: 'production'},
+    );
+  const plain = event(head),
+    detailed = event(
+      `${head}: stage initialize; stderr ERROR app_core::auth: token for person@example.com rejected at /home/someone/.agent ${'x'.repeat(2000)}`,
+    );
+  assert.equal(
+    detailed.tags.code,
+    'the agent cli was found, but its app server stopped right after it started',
+  );
+  assert.deepEqual(detailed.fingerprint, plain.fingerprint);
+  assert.equal(detailed.message.formatted, plain.message.formatted);
+  assert.equal(detailed.extra.summary, head);
+  assert.match(
+    detailed.extra.detail,
+    /^stage initialize; stderr ERROR app_core::auth: token for \[email\] rejected at \/home\/\[user\]\/\.agent x+$/,
+  );
+  assert.ok(detailed.extra.detail.length <= 800);
+  assert.equal(plain.extra.detail, null);
+});

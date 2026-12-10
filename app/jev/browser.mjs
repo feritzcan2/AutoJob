@@ -13,6 +13,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {
   uploadDetails,
   validateUploadPurpose,
+  validateUploadRole,
   isUploadTrigger,
   associatedFileInput,
   receivedName,
@@ -137,6 +138,7 @@ export class JevBrowser {
       checkpoints = [],
       accountVault = null,
       documentName = async () => null,
+      chosenDocuments = () => ({cv: null, coverLetter: null}),
       onDisconnect = () => {},
       onTabsClosed = () => {},
     } = {},
@@ -151,6 +153,7 @@ export class JevBrowser {
     this.workspace = workspace;
     this.workspaceId = workspaceId;
     this.documentName = documentName;
+    this.chosenDocuments = chosenDocuments;
     this.onDisconnect = onDisconnect;
     this.onTabsClosed = onTabsClosed;
     this.checkpoints = checkpoints;
@@ -192,6 +195,10 @@ export class JevBrowser {
             transport = await this.connectExtension();
             this.transport = transport;
             transport.onTargetDestroyed = (id) => {
+              // The extension reports a removed tab before the page's own
+              // close event, which then finds the tab already forgotten.
+              const slot = this.tabs.get(id);
+              if (slot) this.noteTab('closed', slot, {reason: slot.closeReason ?? 'outside'});
               this.forgetTab(id);
               this.persistTabs().catch(() => {});
             };
@@ -359,6 +366,7 @@ export class JevBrowser {
             url: response.url(),
             status: response.status(),
             retryAfter: response.headers()['retry-after'],
+            at: Date.now(),
           };
       });
       this.tabs.set(slot.id, slot);
@@ -375,8 +383,12 @@ export class JevBrowser {
         if (this.tabs.get(slot.id) === slot) {
           this.tabs.delete(slot.id);
           if (this.connection === 'existing' && !this.transport?.connected) return;
-          // A close without a reason was the user, the site or Chrome.
-          this.noteTab('closed', slot, {reason: slot.closeReason ?? 'outside'});
+          // A close without a reason was the user, the site or Chrome; a tab the
+          // transport still knows only lost its debugger session.
+          this.noteTab('closed', slot, {
+            reason:
+              slot.closeReason ?? (this.transport?.targets?.has(slot.id) ? 'detached' : 'outside'),
+          });
           this.forgetTab(slot.id);
           this.persistTabs().catch(() => {});
         }
@@ -702,13 +714,15 @@ export class JevBrowser {
   }
   // The name the page receives for a workspace file: the user's name for the
   // document, else the stored file name. Both are checked against the field's
-  // purpose.
+  // purpose and against the documents the user chose as CV and cover letter.
   async uploadName(file, workspace, size, label) {
+    const relative = path.relative(workspace, file);
     let name = null;
     try {
-      name = await this.documentName(path.relative(workspace, file));
+      name = await this.documentName(relative);
     } catch {}
     name = receivedName(file, name, size);
+    validateUploadRole(label, relative, (await this.chosenDocuments?.()) ?? {});
     validateUploadPurpose(label, path.basename(file));
     validateUploadPurpose(label, name);
     return name;
@@ -928,17 +942,21 @@ export class JevBrowser {
         this.siteAccess.complete(probe?.url ?? observed.url, probe?.token, {...slot.http, reason});
       slot.accessProbe = null;
       slot.accessChecked = slot.http;
+      // A verification is passed per browser profile (its cookies), not per
+      // tab: a document of the site that loaded after the wait began and shows
+      // no barrier proves access again, whichever tab it loaded in. Otherwise a
+      // challenge that passed, or a tab that closed, holds the site forever.
+      const pending = !wait && !reason && slot.http ? this.siteAccess.status(observed.url) : null;
       if (
-        !wait &&
-        !reason &&
-        slot.accessBlocked &&
-        slot.http &&
-        slot.http !== slot.accessBlocked.http &&
+        pending?.reason === 'verification' &&
+        slot.http !== slot.accessBlocked?.http &&
+        slot.http.at > pending.blockedAt &&
         slot.http.status >= 200 &&
         slot.http.status < 400 &&
-        siteKey(observed.url) === slot.accessBlocked.site
+        siteKey(observed.url) === pending.site &&
+        siteKey(slot.http.url) === pending.site
       ) {
-        this.siteAccess.recoverVerification(observed.url, slot.accessBlocked.blockedAt);
+        this.siteAccess.recoverVerification(observed.url, pending.blockedAt);
         delete slot.accessBlocked;
       }
       if (wait) {
@@ -2225,8 +2243,7 @@ export class JevBrowser {
   // tabs and windows APIs; Page.bringToFront does neither reliably there.
   async bringToFront(slot) {
     if (this.connection === 'existing' && this.transport?.activate) {
-      await this.transport.activate(slot.id);
-      await this.activateChrome().catch(() => {});
+      await this.activateChrome(() => this.transport.activate(slot.id));
     } else await slot.page.bringToFront();
   }
   async close({closeTabs = false} = {}) {

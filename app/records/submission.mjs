@@ -22,6 +22,12 @@ const ALREADY =
 // and asks the user to sign in: nothing was sent.
 const ACCOUNT =
   /(?:already (?:found |have |has )?an? (?:account|profile)|account (?:already )?exists|(?:konto|benutzerkonto|profil) (?:mit dieser e-mail(?:-adresse)? )?(?:existiert|ist bereits vorhanden)|bereits ein (?:konto|benutzerkonto|profil)|zaten (?:bir )?hesab)/i;
+// The site holds the application until the user confirms it with a link or
+// code sent by email or phone: the user finishes it in their mailbox or on the
+// open tab. Checked before a confirmation, since such a page often thanks the
+// applicant first.
+const VERIFY =
+  /verify your (?:e-?mail|email address|phone)|(?:verification|security|confirmation) code (?:(?:was|has been|is) )?sent|(?:sent|emailed) (?:you )?an? (?:verification|security) (?:code|link|e-?mail)|(?:click|use|open) the (?:verification|confirmation) link|enter (?:the|your) (?:verification|security) code|to (?:complete|finish|confirm) your application,? (?:please )?(?:click|check|verify|confirm)|bestätige(?:n sie)? (?:deine|ihre) e-mail|bestätigungslink|(?:bestätigungs|sicherheits|verifizierungs)code (?:wurde )?(?:an|gesendet)|e-posta(?:nızı|nı)? doğrula|doğrulama (?:kodu|bağlantısı) gönderildi/i;
 const VALIDATION =
   /\b(?:is required|required field|this field is required|please (?:fill|complete|enter|select|upload|provide)|pflichtfeld|bitte (?:ausfüllen|auswählen|eingeben)|zorunlu alan|lütfen (?:doldurun|seçin|girin))\b/i;
 
@@ -102,6 +108,7 @@ export function classifySubmission(text, before = '') {
   /** @type {[string, RegExp][]} */
   const patterns = [
     ['already', ALREADY],
+    ['verify', VERIFY],
     ['confirmed', CONFIRMED],
     ['account', ACCOUNT],
     ['error', FAILED],
@@ -189,6 +196,8 @@ export function submissionGuidance(submission) {
       return 'The site refused this application because you already applied for this role. Nothing new was sent. Do not click submit again. Call record_automation_outcome with status=applied and this quote as evidence, then finish completed.';
     case 'account':
       return 'The site refused the form: an account with this email already exists and it asks to sign in. Nothing was sent. Do not click submit again and do not record an outcome. Finish blocked with blocker category needs_login and this quote as the reason; the user signs in on the open tab and the record is sent again.';
+    case 'verify':
+      return 'The site holds the application until the user confirms it with a code or link sent to their email or phone. Do not click submit again and do not record an outcome. Finish blocked with blocker category needs_code and this quote as the reason; the user completes the confirmation.';
     case 'validation':
       return 'The form reports a missing or invalid field. Fix only that field, then click submit once more.';
     default:

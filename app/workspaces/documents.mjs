@@ -1,4 +1,4 @@
-import {mkdir, copyFile, chmod, realpath} from 'node:fs/promises';
+import {mkdir, copyFile, chmod, realpath, unlink} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {
@@ -41,6 +41,27 @@ export class WorkspaceDocuments {
     this.workspaces.changed(id);
     return clean;
   }
+  // Deletes a document the user added, for example an outdated CV, so agents
+  // stop reading it. Agent-written files stay.
+  async remove(id, file) {
+    const driver = this.workspaces.template(id);
+    this.workspaces.assertMutable(id);
+    driver.beforeDocument?.(id);
+    const root = this.directory(id),
+      target = await documentPath(root, file),
+      key = documentKey(path.relative(await realpath(root), target));
+    if (agentDocument(key)) throw Error('Only documents you added can be removed');
+    const name = this.names.get(id, key) ?? path.basename(target);
+    this.workspaces.changing.add(id);
+    try {
+      await unlink(target);
+      this.names.delete(id, key);
+      await driver.documentRemoved?.(id, {relative: key, name});
+      this.workspaces.changed(id);
+    } finally {
+      this.workspaces.changing.delete(id);
+    }
+  }
   // The upload name of a document by its workspace-relative path, or null.
   displayName(id, relative) {
     return this.names.get(id, documentKey(relative));
@@ -52,7 +73,8 @@ export class WorkspaceDocuments {
     const error = await this.shell.openPath(await documentPath(this.directory(id), file));
     if (error) throw Error(error);
   }
-  async pick(id, {purpose = 'attachment'} = {}) {
+  // `cv` marks the picked document as the user's CV, as the welcome screen does.
+  async pick(id, {purpose = 'attachment', cv = false} = {}) {
     const driver = this.workspaces.template(id);
     const validate = () => {
       this.workspaces.assertMutable(id);
@@ -88,6 +110,7 @@ export class WorkspaceDocuments {
       else this.names.delete(id, key);
       await driver.documentAdded?.(id, {
         purpose,
+        cv: cv === true,
         path: target,
         relative,
         name: name ?? path.basename(target),

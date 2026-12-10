@@ -1,5 +1,5 @@
 // @ts-check
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {randomUUID} from 'node:crypto';
 import {launchEnvironment} from './launch-environment.mjs';
@@ -58,41 +58,57 @@ export class Engine {
       });
     });
   }
-  async close() {
-    const child = this.child;
-    if (child.exitCode !== null || child.signalCode != null) return;
+  // Normally the engine answers stop and exits once its input closes. A stop it
+  // never answers means it hangs, so it is killed at once; either way the exit
+  // must be seen before a replacement is allowed to start.
+  async close({stopTimeout = 8000, grace = 3000, exitTimeout = 8000, kill = killProcessTree} = {}) {
+    const child = this.child,
+      running = () => child.exitCode === null && child.signalCode == null;
+    if (!running()) return;
+    const exited = new Promise((resolve) => child.once('exit', () => resolve(true)));
+    const exitWithin = (ms) => {
+      let timer;
+      return Promise.race([
+        exited,
+        new Promise((resolve) => (timer = setTimeout(resolve, ms, false))),
+      ]).finally(() => clearTimeout(timer));
+    };
+    let timer;
     // A PTY stop may fail after its shell has already exited. What matters is
-    // that the engine process is gone before a replacement is allowed to start.
-    let timer, kill, deadline;
-    const exited = new Promise((resolve, reject) => {
-      child.once('exit', resolve);
-      deadline = setTimeout(
-        () =>
-          reject(Error('Could not verify that the engine shut down; no new session was opened.')),
-        12000,
-      );
-    });
-    // Attach rejection handling immediately while the stop request is pending.
-    const termination = exited.then(
-      () => null,
-      (error) => error,
-    );
+    // that the engine process is gone.
+    const stop = await Promise.race([
+      this.request('stop').then(
+        () => 'stopped',
+        () => 'failed',
+      ),
+      new Promise((resolve) => (timer = setTimeout(resolve, stopTimeout, 'timeout'))),
+    ]).finally(() => clearTimeout(timer));
+    if (!running()) return;
+    child.stdin.end();
+    if (stop === 'timeout' || !(await exitWithin(grace))) kill(child);
+    if (!(await exitWithin(exitTimeout)))
+      throw Error('Could not verify that the engine shut down; no new session was opened.');
+  }
+}
+
+// On Windows the engine's agent runtimes are child processes of their own, and
+// killing only the engine would leave them running: taskkill /T takes down the
+// tree. Bounded, and the engine itself is killed whatever taskkill reports.
+export function killProcessTree(child, {platform = process.platform, run = execFile} = {}) {
+  const killEngine = () => {
     try {
-      await Promise.race([
-        this.request('stop'),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(Error('Engine shutdown timed out')), 8000);
-        }),
-      ]).catch(() => {});
-      child.stdin.end();
-      if (child.exitCode === null && child.signalCode == null)
-        kill = setTimeout(() => child.kill('SIGKILL'), 3000);
-      const error = await termination;
-      if (error) throw error;
-    } finally {
-      clearTimeout(timer);
-      clearTimeout(kill);
-      clearTimeout(deadline);
-    }
+      child.kill('SIGKILL');
+    } catch {}
+  };
+  if (platform !== 'win32' || !child.pid) return killEngine();
+  try {
+    run(
+      'taskkill',
+      ['/pid', String(child.pid), '/T', '/F'],
+      {timeout: 5000, windowsHide: true},
+      killEngine,
+    );
+  } catch {
+    killEngine();
   }
 }

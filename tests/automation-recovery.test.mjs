@@ -618,3 +618,17 @@ test('a pending browser check cannot revive a user-stopped source or block the s
   assert.equal(f.launches.length, 1);
   assert.equal(f.store.workspaces.tasks.get(f.id, run.taskId).state, 'cancelled');
 });
+
+test('an agent that keeps closing before it works shows its screen when resume stops', async (t) => {
+  const f = fixture(t);
+  await f.runtime.runOnce(f.id);
+  await settle();
+  const run = f.launches[0],
+    tasks = f.store.workspaces.tasks;
+  tasks.put({...tasks.get(f.id, run.taskId), recovery: {reason: 'exit', attempt: 4}});
+  f.db.putRun({...f.db.run(run.id), browserSteps: 0, agentScreen: 'Sign in to continue'});
+  const outcome = unreportedSourceRun(f.db, f.id, run.id, 'exit', Date.now());
+  assert.equal(outcome.status, 'blocked');
+  assert.match(outcome.summary, /5 times in a row/);
+  assert.match(outcome.summary, /closed before it started working[^]*Sign in to continue$/);
+});

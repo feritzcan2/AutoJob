@@ -144,3 +144,21 @@ test('an application the app ended keeps its scrubbed summary, tool and submit s
   );
   assert.equal(event.extra.toolFailure.message, 'No control "…"');
 });
+
+test('the agent reason behind a generic blocker travels scrubbed', () => {
+  const event = applicationFailureEvent(
+    application({
+      blocker: {
+        category: 'technical',
+        reason: 'The submission result could not be confirmed.',
+        userAction: 'Send it again or mark it yourself',
+        agentReason:
+          'The "Example Corp" portal at https://jobs.example.test/apply?id=9 showed nothing.',
+      },
+    }),
+    context,
+  );
+  assert.equal(event.extra.reason, 'The submission result could not be confirmed.');
+  assert.equal(event.extra.agentReason, 'The "…" portal at jobs.example.test/… showed nothing.');
+  assert.equal(applicationFailureEvent(application(), context).extra.agentReason, null);
+});

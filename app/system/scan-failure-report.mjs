@@ -40,6 +40,8 @@ export function scrubText(value, max = 400) {
       // terms, a location, a field value.
       .replace(/"[^"\n]{1,200}"|[“„][^“”\n]{1,200}[”“]|«[^»\n]{1,200}»/g, '"…"')
       .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[email]')
+      // A terminal screen can show home folders, which carry the account name.
+      .replace(/([A-Za-z]:[\\/]+Users[\\/]+|\/Users\/|\/home\/)[^\\/\s]+/gi, '$1[user]')
       .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
       .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[id]')
       .replace(/\b[0-9A-F]{16,}\b/gi, '[id]')
@@ -50,16 +52,28 @@ export function scrubText(value, max = 400) {
   );
 }
 
+// An error can carry its detail after the first ": " (the stage a start failed
+// in, the last lines a process printed). The part before it names the failure
+// and groups issues; the detail only travels in the event's extra.
+const DETAIL = /:\s/;
+function summaryParts(summary) {
+  const text = scrubText(summary, 2000),
+    at = text.search(DETAIL);
+  return at < 0
+    ? {head: text.slice(0, 400), detail: ''}
+    : {head: text.slice(0, Math.min(at, 400)), detail: text.slice(at + 2, at + 802)};
+}
+
 // The app's own error codes (site_wait, checkbox_not_ready, ...) group issues
 // better than agent-written prose.
 function failureCode(run) {
   if (run.toolFailure?.tool) return `tool:${run.toolFailure.tool}`;
-  const text = `${run.stop?.evidence ?? ''} ${run.summary ?? ''}`;
+  const text = `${run.stop?.evidence ?? ''} ${String(run.summary ?? '').split(DETAIL)[0]}`;
   return (
     text.match(/\b[a-z]+(?:_[a-z]+)+\b/)?.[0] ??
     // Otherwise the summary's first sentence, without numbers and hosts.
-    (scrubText(run.summary)
-      .replace(/\S+\/…/g, '')
+    (summaryParts(run.summary)
+      .head.replace(/\S+\/…/g, '')
       .split(/[.;:]/)[0]
       .replace(/\d+/g, '#')
       .replace(/\s+/g, ' ')
@@ -74,6 +88,7 @@ export function scanFailureEvent(run, {release, environment, installId = null}) 
   const site = scanSite(run),
     stopKind = run.stop?.kind ?? 'none',
     code = failureCode(run),
+    summary = summaryParts(run.summary),
     stats = run.scanStats ?? {};
   return {
     event_id: randomUUID().replaceAll('-', ''),
@@ -111,8 +126,12 @@ export function scanFailureEvent(run, {release, environment, installId = null}) 
       ...(installId ? {install_id: installId} : {}),
     },
     extra: {
-      summary: scrubText(run.summary),
+      summary: summary.head,
+      detail: summary.detail || null,
       stopEvidence: scrubText(run.stop?.evidence),
+      // What the agent terminal showed when the message did not reach it or
+      // when it closed before working: a sign-in or first-run prompt.
+      agentScreen: scrubText(run.deliveryFailure?.screen ?? run.agentScreen, 600) || null,
       toolFailure: run.toolFailure
         ? {
             tool: run.toolFailure.tool,

@@ -8,6 +8,7 @@ import {automationWorkflow} from '../app/automation/worker.mjs';
 import {LOGGED_IN_FIELD} from '../app/automation/login-question.mjs';
 import {uncertainSubmissionBlocker} from '../app/automation/finish.mjs';
 import {BLOCKER_REASON_MAX} from '../app/records/blockers.mjs';
+import {applicationFailureEvent} from '../app/system/application-failure-report.mjs';
 import {OUTCOME_FIELD, CAPTCHA_SOLVED_FIELD} from '../app/automation/question-forms.mjs';
 import {directRecordInstructions} from '../app/records/operation-definitions.mjs';
 import {automationTaskContext} from '../app/automation/task-context.mjs';
@@ -1168,6 +1169,17 @@ test('a resend that ends without portal proof keeps the record uncertain and rep
     },
   });
   await assertTechnicalStop(f, f.item, verify);
+  // The card shows the generic sentence; the run keeps the agent's reason for
+  // the application failure report.
+  const blocker = f.db.run(verify.id).blocker,
+    row = f.db.snapshot(f.id).results.find((r) => r.id === f.item.id);
+  assert.equal(blocker.reason, 'The submission result could not be confirmed.');
+  assert.equal(blocker.agentReason, 'The portal shows no confirmation for this application.');
+  assert.equal(row.recordAction.lastTask.blocker.agentReason, undefined);
+  assert.equal(
+    applicationFailureEvent(f.db.run(verify.id), {}).extra.agentReason,
+    'The portal shows no confirmation for this application.',
+  );
 });
 
 test('Jev document upload uses the current record tab and observed upload ID', async () => {
@@ -2207,6 +2219,117 @@ test('a CAPTCHA before the submit asks the user to solve it and the answer resum
   assert.notEqual(next.id, run.id);
   assert.equal(next.recordOperation, 'execute');
   assert.equal(next.recordId, item.id);
+});
+
+test('the user is asked about a form CAPTCHA only after every other required field is filled', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  const page = {
+    url: item.url,
+    text: 'Job Application\nI’m not a robot',
+    verification: {state: 'required', evidence: 'reCAPTCHA checkbox is visible.'},
+    fillFields: [{fieldId: 'f1'}],
+    clickTargets: [{targetId: 'e1', label: 'Submit application'}],
+  };
+  let missingRequired = [
+    {label: 'Phone', type: 'tel'},
+    {
+      label: 'I’m not a robot',
+      type: 'checkbox',
+      frameUrl: 'https://www.google.com/recaptcha/api2/anchor?k=x',
+    },
+  ];
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    browser: {
+      currentUrl: async () => item.url,
+      call: async (_id, name) =>
+        name === 'browser_inspect_form'
+          ? {fields: [], missingRequired}
+          : {
+              jevPage: page,
+              content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+            },
+    },
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  const finish = () =>
+    flow.call(f.id, run.id, 'finish_automation_run', {
+      status: 'blocked',
+      summary: 'A CAPTCHA is on the form.',
+      blocker: {
+        category: 'verification',
+        reason: 'A CAPTCHA is on the form.',
+        userAction: 'Solve it',
+      },
+    });
+  await assert.rejects(finish(), /last step[\s\S]*"Phone"/);
+  assert.equal(
+    (f.db.get(f.id).questions ?? []).some((q) => q.recordId === item.id && q.answer == null),
+    false,
+  );
+  // Only the CAPTCHA's own control is left: now the user is asked.
+  missingRequired = missingRequired.slice(1);
+  await finish();
+  await f.runtime.finish(f.id, 'blocked', 'Stopped', run.workerId);
+  await settle();
+  const question = f.db.get(f.id).questions.find((q) => q.recordId === item.id && q.answer == null);
+  assert.equal(question.fields[0].id, CAPTCHA_SOLVED_FIELD.id);
+});
+
+test('submit is not clicked while the page shows an unsolved CAPTCHA', async (t) => {
+  const f = fixture(t);
+  const item = await f.prepare();
+  await f.runtime.runRecord(f.id, item.id, 'execute', {direct: true});
+  await settle();
+  const run = f.launches.at(-1);
+  f.db.reserve(f.id, run.id, item.id);
+  let verification = {state: 'required', evidence: 'reCAPTCHA checkbox is visible.'},
+    clicks = 0;
+  const flow = automationWorkflow({
+    db: f.db,
+    run,
+    signal: new AbortController().signal,
+    submitSettleMs: 0,
+    browser: {
+      currentUrl: async () => item.url,
+      call: async (_id, name) => {
+        if (name === 'browser_click') clicks++;
+        const page = {
+          url: item.url,
+          text: clicks ? 'Thank you, your application was received.' : 'Job Application',
+          verification,
+          fillFields: [{fieldId: 'f1'}],
+          clickTargets: [{targetId: 'e1', label: 'Submit application'}],
+        };
+        return {
+          jevPage: page,
+          content: [{type: 'text', text: `Page URL: ${page.url}\n${JSON.stringify(page)}`}],
+          action: {executed: true},
+        };
+      },
+    },
+    report: (...args) => f.runtime.report(...args),
+  });
+  await flow.call(f.id, run.id, 'browser_open', {url: item.url});
+  await assert.rejects(
+    flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'}),
+    /not clicked: the page still shows an unsolved CAPTCHA/,
+  );
+  assert.equal(clicks, 0);
+  assert.equal(f.db.run(run.id).submission, undefined);
+  // Solved on the page: the next observation clears it and submit goes once.
+  verification = {state: 'cleared', capability: 'supported'};
+  await flow.call(f.id, run.id, 'browser_read', {});
+  const result = await flow.call(f.id, run.id, 'browser_interact', {operation: 'click', ref: 'e1'});
+  assert.equal(clicks, 1);
+  assert.equal(result.submission.outcome, 'confirmed');
 });
 
 test('a passed verification check does not ask the user to solve a CAPTCHA', async (t) => {

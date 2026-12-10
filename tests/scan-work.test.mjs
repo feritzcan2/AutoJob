@@ -7,7 +7,10 @@ import {automationTaskContext} from '../app/automation/task-context.mjs';
 import {sourceStop} from '../app/automation/stop.mjs';
 import {validate} from '../app/agents/tool-schema.mjs';
 import {
+  assertActiveSearchUrl,
+  completeScanSearch,
   hasUnblockedScanWork,
+  scanSearchForUrl,
   scanWorkVerified,
   validateWorkCompletion,
 } from '../app/sources/scan-work.mjs';
@@ -191,4 +194,94 @@ test('a single search closed by complete_scan_search finishes without a new evid
   assert.equal(scanWorkVerified(closed), true);
   assert.equal(validateWorkCompletion(closed, {complete: true, pendingUrls: []}), 'cutoff');
   assert.equal(scanWorkVerified(run(search('pending'))), false);
+});
+
+test('a results page of another saved search is refused while a different search is active', () => {
+  const search = (id, url, status = 'pending') => ({
+    id,
+    label: id,
+    url,
+    status,
+    pendingUrls: [],
+    processedUrls: [],
+  });
+  const run = {
+    scan: {
+      work: {
+        activeSearchId: 'net',
+        searches: [
+          search('backend', 'https://board.test/jobs?q=Backend', 'completed'),
+          search('net', 'https://board.test/jobs?q=.NET&remote=1'),
+          search('csharp', 'https://board.test/jobs?q=C%23&remote=1'),
+          search('remote', 'https://board.test/jobs/remote?q=C%23'),
+        ],
+      },
+    },
+  };
+  // The active search, its later pages and unrelated addresses pass.
+  assertActiveSearchUrl(run, 'https://board.test/jobs?q=.NET&remote=1');
+  assertActiveSearchUrl(run, 'https://board.test/jobs?remote=1&q=.NET&cursor=AB%3D');
+  assertActiveSearchUrl(run, 'https://other.test/jobs?q=C%23&remote=1');
+  assertActiveSearchUrl(run, undefined);
+  assert.throws(
+    () => assertActiveSearchUrl(run, 'https://board.test/jobs?q=C%23&remote=1&cursor=XY'),
+    /belongs to the saved search "csharp", but "net" is active/,
+  );
+  assert.throws(
+    () => assertActiveSearchUrl(run, 'https://board.test/jobs?q=Backend&page=3'),
+    /belongs to the completed search "backend"/,
+  );
+  // A different route is a different search.
+  assert.equal(
+    scanSearchForUrl(run.scan.work, 'https://board.test/jobs/remote?q=C%23&page=2').id,
+    'remote',
+  );
+  // A single search has nothing to confuse.
+  assertActiveSearchUrl(
+    {scan: {work: {activeSearchId: 'net', searches: [run.scan.work.searches[1]]}}},
+    'https://board.test/jobs?q=C%23&remote=1',
+  );
+});
+
+test('closing an already completed search succeeds without rechecking its old page position', () => {
+  const done = (id, page) => ({
+    id,
+    label: id,
+    url: 'https://board.test/jobs?q=' + id,
+    status: 'completed',
+    completion: 'end',
+    pendingUrls: [],
+    processedUrls: [],
+    // Saved in an earlier run, before its page cap was recorded.
+    pageProgress: {currentPage: page, totalPages: 8, url: 'https://board.test/jobs?q=' + id},
+  });
+  const run = {
+    id: 'new-run',
+    scanPlan: {mode: 'incremental', ordering: 'recipe', pageCap: 5, boundary: null},
+    scan: {work: {activeSearchId: 'b', searches: [done('a', 2), done('b', 5)]}},
+  };
+  const work = completeScanSearch(run, 'end', 'https://board.test/jobs?q=b');
+  assert.equal(work.activeSearchId, 'b');
+  assert.ok(work.searches.every((s) => s.status === 'completed'));
+  assert.equal(validateWorkCompletion({...run, scan: {...run.scan, work}}, {}), 'end');
+
+  // With a search left, the closed one hands over to it.
+  const open = {...done('c', 0), status: 'pending', completion: undefined, pageProgress: null};
+  const next = completeScanSearch(
+    {...run, scan: {work: {...run.scan.work, searches: [...run.scan.work.searches, open]}}},
+    'end',
+    'https://board.test/jobs?q=b',
+  );
+  assert.equal(next.activeSearchId, 'c');
+  // A completed search that still holds pending addresses is not skipped.
+  const held = {...done('b', 5), pendingUrls: ['https://board.test/job/1']};
+  assert.throws(
+    () =>
+      completeScanSearch(
+        {...run, scan: {work: {activeSearchId: 'b', searches: [held]}}},
+        'end',
+        'https://board.test/jobs?q=b',
+      ),
+    /still pending/,
+  );
 });

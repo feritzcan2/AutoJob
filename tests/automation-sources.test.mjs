@@ -204,7 +204,8 @@ test('a completed source trial closes its tabs and those left by earlier turns o
   await runtime.finish(id, 'completed', 'Source checked', trial.workerId);
   assert.equal(db.run(trial.id).status, 'completed');
   assert.equal(calls.at(-1).closeTabs, true);
-  assert.equal(calls.at(-1).keepForms, true);
+  // A trial fills no form, so a page with a form (a search box) closes too.
+  assert.equal(calls.at(-1).keepForms, false);
   assert.deepEqual(calls.at(-1).runIds.toSorted(), [blocked.id, trial.id].toSorted());
 });
 

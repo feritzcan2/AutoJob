@@ -1490,7 +1490,7 @@ test('each recipe term is its own search: completing one opens the next with a f
     /Not all saved searches/,
   );
   const second = await cover(dev);
-  assert.equal(second.next, undefined);
+  assert.match(second.next, /Every saved search is complete.*finish_automation_run/);
   // Pages beyond the page cap stay unread, so the agent reports a partial scan
   // without addresses and an unopened evidence page.
   await flow.call(f.id, scan.id, 'finish_automation_run', {

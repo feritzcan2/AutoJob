@@ -1845,7 +1845,8 @@ export function automationResultsTable(
           apply.dataset.recordRestoreApply = result.id;
           apply.disabled = busy || requesting;
           apply.title = 'Take back the skip and apply to this record';
-          actions.append(apply);
+          // Applying is a skipped record's next step, so it stays visible in the row.
+          (nextStep ? next : actions).append(apply);
         }
         const unskip = button('Restore', async () => {
           try {

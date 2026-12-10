@@ -16,6 +16,17 @@ pub struct ManagedProcess {
     /// `process_group(0)` at spawn scopes the tree.
     #[cfg(windows)]
     _tree_guard: Option<crate::ProcessTreeGuard>,
+    stderr_log: Option<StderrLog>,
+}
+
+/// Bound of a managed process's stderr log file. When the log would grow past
+/// it, the file restarts with a marker, so it keeps the newest output.
+const STDERR_LOG_LIMIT: u64 = 256 * 1024;
+const STDERR_LOG_RESTARTED: &[u8] = b"[earlier output removed]\n";
+
+struct StderrLog {
+    path: PathBuf,
+    copier: Option<std::thread::JoinHandle<()>>,
 }
 
 pub struct TrackedProcessLease {
@@ -74,6 +85,28 @@ impl ManagedProcess {
         }
         self.remove_record()?;
         Ok(())
+    }
+
+    /// Returns the newest output the process wrote to its stderr log, at most
+    /// `max_bytes` of it. A process that already exited gets up to `wait` to
+    /// finish copying its last output first.
+    pub fn stderr_tail(&mut self, max_bytes: usize, wait: std::time::Duration) -> Option<String> {
+        let exited = !matches!(self.child.try_wait(), Ok(None));
+        let log = self.stderr_log.as_mut()?;
+        if exited && let Some(copier) = log.copier.as_ref() {
+            let deadline = std::time::Instant::now() + wait;
+            while !copier.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if log
+            .copier
+            .as_ref()
+            .is_some_and(|copier| copier.is_finished())
+        {
+            let _ = log.copier.take().map(std::thread::JoinHandle::join);
+        }
+        read_file_tail(&log.path, max_bytes)
     }
 
     fn remove_record(&mut self) -> Result<(), PlatformError> {
@@ -155,12 +188,68 @@ pub fn spawn_tracked_managed_process_with_environment(
     spawn_managed_process_inner(program, args, cwd, Some(record_path), environment)
 }
 
+/// Like [`spawn_tracked_managed_process_with_environment`], but keeps the
+/// process's stderr in a private log file at `stderr_log` (replaced on every
+/// start and bounded in size) so a failed start can report its cause.
+pub fn spawn_tracked_managed_process_with_stderr_log(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    registry_directory: &Path,
+    record_id: &str,
+    environment: &LaunchEnvironment,
+    stderr_log: &Path,
+) -> Result<ManagedProcess, PlatformError> {
+    validate_process_record_id(record_id)?;
+    let record_path = registry_directory.join(format!("{record_id}.process"));
+    let log = create_private_log(stderr_log)?;
+    let mut process = spawn_managed_process_with_stderr(
+        program,
+        args,
+        cwd,
+        Some(record_path),
+        environment,
+        Stdio::piped(),
+    )?;
+    let copier = process
+        .child
+        .stderr
+        .take()
+        .map(|stderr| {
+            std::thread::Builder::new()
+                .name("managed-process-stderr".into())
+                .spawn(move || copy_bounded_log(stderr, log, STDERR_LOG_LIMIT))
+        })
+        .transpose();
+    match copier {
+        Ok(copier) => {
+            process.stderr_log = Some(StderrLog {
+                path: stderr_log.to_path_buf(),
+                copier,
+            });
+            Ok(process)
+        }
+        Err(error) => Err(cleanup_failed_spawn(&mut process, error.into())),
+    }
+}
+
 pub(super) fn spawn_managed_process_inner(
     program: &str,
     args: &[String],
     cwd: &Path,
     record_path: Option<PathBuf>,
     environment: &LaunchEnvironment,
+) -> Result<ManagedProcess, PlatformError> {
+    spawn_managed_process_with_stderr(program, args, cwd, record_path, environment, Stdio::null())
+}
+
+fn spawn_managed_process_with_stderr(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    record_path: Option<PathBuf>,
+    environment: &LaunchEnvironment,
+    stderr: Stdio,
 ) -> Result<ManagedProcess, PlatformError> {
     let mut command = Command::new(program);
     apply_launch_environment(&mut command, environment);
@@ -169,7 +258,7 @@ pub(super) fn spawn_managed_process_inner(
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -188,6 +277,7 @@ pub(crate) fn own_child(
         record_path: None,
         #[cfg(windows)]
         _tree_guard: None,
+        stderr_log: None,
     };
     #[cfg(windows)]
     {
@@ -219,6 +309,69 @@ pub(crate) fn own_child(
         process.record_path = Some(record_path);
     }
     Ok(process)
+}
+
+fn create_private_log(path: &Path) -> Result<std_fs::File, PlatformError> {
+    if let Some(parent) = path.parent() {
+        std_fs::create_dir_all(parent)?;
+    }
+    let mut options = std_fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    crate::fs::harden_private_file(path)?;
+    Ok(file)
+}
+
+/// Copies a stream into `log` until the stream ends, restarting the file with
+/// a marker whenever it would exceed `limit`. Reading always continues, so the
+/// writing process never blocks on a full pipe.
+pub(super) fn copy_bounded_log(mut source: impl io::Read, mut log: std_fs::File, limit: u64) {
+    use std::io::{Seek, Write};
+    let mut buffer = [0_u8; 8192];
+    let mut written = 0_u64;
+    let mut writable = true;
+    loop {
+        let count = match source.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        if !writable {
+            continue;
+        }
+        let chunk = &buffer[..count];
+        if written + chunk.len() as u64 > limit {
+            writable = log.set_len(0).is_ok()
+                && log.seek(io::SeekFrom::Start(0)).is_ok()
+                && log.write_all(STDERR_LOG_RESTARTED).is_ok();
+            written = STDERR_LOG_RESTARTED.len() as u64;
+        }
+        let keep = (limit.saturating_sub(written) as usize).min(chunk.len());
+        let chunk = &chunk[chunk.len() - keep..];
+        writable = writable && log.write_all(chunk).is_ok();
+        written += chunk.len() as u64;
+    }
+}
+
+pub(super) fn read_file_tail(path: &Path, max_bytes: usize) -> Option<String> {
+    use std::io::{Read, Seek};
+    let mut file = std_fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let start = length.saturating_sub(max_bytes as u64);
+    file.seek(io::SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // A multi-byte character cut at the start becomes replacement marks.
+    let text = text.trim_start_matches('\u{fffd}');
+    (!text.trim().is_empty()).then(|| text.to_owned())
 }
 
 fn cleanup_failed_spawn(process: &mut ManagedProcess, original: PlatformError) -> PlatformError {

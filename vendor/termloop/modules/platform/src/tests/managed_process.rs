@@ -585,3 +585,66 @@ fn windows_terminate_of_an_exited_managed_process_is_not_an_error() {
     assert_eq!(process_identity(process.id()).unwrap(), None);
     process.terminate().unwrap();
 }
+
+#[test]
+fn stderr_log_is_bounded_and_keeps_the_newest_output() {
+    let root = std::env::temp_dir().join(format!(
+        "termloop-stderr-log-{}-{}",
+        std::process::id(),
+        current_epoch_ms()
+    ));
+    std_fs::create_dir_all(&root).unwrap();
+    let path = root.join("server.log");
+    let log = std_fs::File::create(&path).unwrap();
+    let mut source = vec![b'a'; 300];
+    source.extend_from_slice(b"\nfatal: the newest line\n");
+    crate::managed_process::copy_bounded_log(source.as_slice(), log, 128);
+    let written = std_fs::read(&path).unwrap();
+    assert!(written.len() <= 128);
+    assert!(written.starts_with(b"[earlier output removed]"));
+    let tail = crate::managed_process::read_file_tail(&path, 40).unwrap();
+    assert!(tail.ends_with("fatal: the newest line\n"));
+    std_fs::write(&path, " \n").unwrap();
+    assert_eq!(crate::managed_process::read_file_tail(&path, 40), None);
+    let _ = std_fs::remove_dir_all(root);
+}
+
+#[test]
+fn stderr_log_records_what_a_failed_start_printed() {
+    let root = std::env::temp_dir().join(format!(
+        "termloop-stderr-start-{}-{}",
+        std::process::id(),
+        current_epoch_ms()
+    ));
+    let log = root.join("start.log");
+    std_fs::create_dir_all(&root).unwrap();
+    std_fs::write(&log, "an older start").unwrap();
+    let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+        let words = ["/C", "echo", "config", "error", "1>&2", "&", "exit", "3"];
+        ("cmd", words.into_iter().map(String::from).collect())
+    } else {
+        (
+            "sh",
+            vec!["-c".into(), "echo config error >&2; exit 3".into()],
+        )
+    };
+    let mut process = spawn_tracked_managed_process_with_stderr_log(
+        program,
+        &args,
+        &std::env::temp_dir(),
+        &root,
+        "stderr-start",
+        &LaunchEnvironment::os_baseline(),
+        &log,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while process.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "fixture did not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let tail = process.stderr_tail(1024, Duration::from_secs(2)).unwrap();
+    assert_eq!(tail.trim(), "config error");
+    process.terminate().unwrap();
+    let _ = std_fs::remove_dir_all(root);
+}

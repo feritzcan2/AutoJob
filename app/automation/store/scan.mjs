@@ -132,7 +132,14 @@ export const scanMethods = {
         next = activeSearch(work);
       if (next.id === before) {
         this.persistScan(id, {...run, scan: withScanWork(run, work)});
-        return scanWorkSummary(this.run(runId));
+        return {
+          ...scanWorkSummary(this.run(runId)),
+          ...(work.searches.every((s) => s.status === 'completed')
+            ? {
+                next: 'Every saved search is complete. Empty the pending queue, then call finish_automation_run.',
+              }
+            : {}),
+        };
       }
       // Page caps, known boundaries and checkpoints belong to the finished search.
       const scanPlan = next.plan ?? (run.scanPlan ? forgetPlanPosition(run.scanPlan) : null);

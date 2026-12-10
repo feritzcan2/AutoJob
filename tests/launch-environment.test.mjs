@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdtemp, writeFile, rm, mkdir, symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {launchEnvironment, resolveLaunchEnvironment} from '../app/agents/launch-environment.mjs';
+import {
+  launchEnvironment,
+  readRegistryPath,
+  refreshRegistryPath,
+  resolveLaunchEnvironment,
+} from '../app/agents/launch-environment.mjs';
 import {collectReadiness, findExecutable, readinessEnvironment} from '../app/system/readiness.mjs';
 import {Engine} from '../app/agents/engine.mjs';
 
@@ -66,7 +71,10 @@ test('launch repair preserves command precedence, appends missing paths only, an
   assert.notEqual(output, input);
   assert.equal(readinessEnvironment, launchEnvironment);
   const windows = {USERPROFILE: 'C:\\Users\\fixture', Path: 'C:\\tools;C:\\Windows'};
-  assert.deepEqual(launchEnvironment(windows, 'win32'), windows);
+  assert.deepEqual(
+    launchEnvironment(windows, 'win32', undefined, {readRegistry: () => [], exists: () => false}),
+    windows,
+  );
   const linux = launchEnvironment({PATH: '/usr/bin'}, 'linux', '/home/fixture');
   assert.equal(
     linux.PATH,
@@ -224,6 +232,8 @@ test('shell recovery tolerates missing, noisy or stalled shells and skips Window
     await resolveLaunchEnvironment(windows, {
       platform: 'win32',
       execImpl: () => assert.fail('must not invoke a shell'),
+      readRegistry: () => [],
+      exists: () => false,
     }),
     windows,
   );
@@ -234,4 +244,128 @@ test('shell recovery tolerates missing, noisy or stalled shells and skips Window
     ),
     launchEnvironment({...env, SHELL: 'relative'}, 'linux'),
   );
+});
+
+test('Windows launch adds the current registry PATH and existing user CLI folders', () => {
+  const env = {
+    USERPROFILE: 'C:\\Users\\fixture',
+    APPDATA: 'C:\\Users\\fixture\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\Users\\fixture\\AppData\\Local',
+    SystemRoot: 'C:\\Windows',
+    Path: 'C:\\tools;C:\\WINDOWS\\system32\\;',
+  };
+  const present = new Set([
+    'C:\\Users\\fixture\\AppData\\Roaming\\npm',
+    'C:\\Users\\fixture\\.local\\bin',
+    'C:\\Users\\fixture\\AppData\\Local\\pnpm',
+  ]);
+  const output = launchEnvironment(env, 'win32', 'C:\\Users\\fixture', {
+    readRegistry: () => [
+      '%SystemRoot%\\System32;C:\\Program Files\\nodejs\\',
+      '%USERPROFILE%\\AppData\\Roaming\\npm;%UNSET_FIXTURE%\\bin;relative;;C:\\tools\\',
+    ],
+    exists: (directory) => present.has(directory),
+  });
+  // Inherited entries keep their order; registry entries come next, then
+  // fallbacks that exist, each folder once regardless of case or slashes.
+  assert.equal(
+    output.Path,
+    'C:\\tools;C:\\WINDOWS\\system32\\;C:\\Program Files\\nodejs\\;C:\\Users\\fixture\\AppData\\Roaming\\npm;C:\\Users\\fixture\\.local\\bin;C:\\Users\\fixture\\AppData\\Local\\pnpm',
+  );
+  assert.equal(Object.keys(output).filter((key) => key.toUpperCase() === 'PATH').length, 1);
+  assert.equal(env.Path, 'C:\\tools;C:\\WINDOWS\\system32\\;');
+  // A failing registry read keeps the inherited PATH and still adds fallbacks.
+  const failed = launchEnvironment({...env, Path: ''}, 'win32', undefined, {
+    readRegistry: () => {
+      throw Error('registry unavailable');
+    },
+    exists: (directory) => directory === 'C:\\Users\\fixture\\.local\\bin',
+  });
+  assert.equal(failed.Path, 'C:\\Users\\fixture\\.local\\bin');
+});
+
+test('registry PATH is read in the background, bounded, parses both value types and ignores failures', async () => {
+  const calls = [];
+  const execImpl = async (file, args, options) => {
+    calls.push({file, args, options});
+    if (args[1] === 'HKCU\\Environment') throw Object.assign(Error('timeout'), {code: 'ETIMEDOUT'});
+    return {
+      stdout:
+        'HKEY_LOCAL_MACHINE\\SYSTEM\\Fixture\\Environment\r\n    Path    REG_EXPAND_SZ    %SystemRoot%\\system32;C:\\Fixture Tools\r\n\r\n',
+    };
+  };
+  const env = {SystemRoot: 'D:\\Win'},
+    now = Date.now();
+  const first = refreshRegistryPath(env, {execImpl, now: () => now});
+  // A read already under way is shared, not started again.
+  assert.equal(refreshRegistryPath(env, {execImpl}), first);
+  assert.deepEqual(await first, ['%SystemRoot%\\system32;C:\\Fixture Tools']);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].file, 'D:\\Win\\System32\\reg.exe');
+  assert.deepEqual(calls[0].args.slice(2), ['/v', 'Path']);
+  assert.ok(calls.every(({options}) => options.timeout <= 2000 && options.windowsHide));
+  // Launches read the cached result without waiting.
+  assert.deepEqual(readRegistryPath(env, {now: now + 1000}), [
+    '%SystemRoot%\\system32;C:\\Fixture Tools',
+  ]);
+  assert.deepEqual(
+    await refreshRegistryPath(env, {
+      execImpl: async () => ({stdout: '    Path    REG_SZ    C:\\Later\r\n'}),
+    }),
+    ['C:\\Later', 'C:\\Later'],
+  );
+});
+
+test('macOS and Linux add less common CLI folders only when they exist', () => {
+  const present = new Set([
+    '/Users/fixture/.claude/local',
+    '/Users/fixture/.volta/bin',
+    '/Users/fixture/Library/pnpm',
+    '/home/fixture/.npm-global/bin',
+    '/home/fixture/.local/share/pnpm',
+  ]);
+  const exists = (directory) => present.has(directory);
+  assert.equal(
+    launchEnvironment({PATH: '/usr/bin'}, 'darwin', '/Users/fixture', {exists}).PATH,
+    '/usr/bin:/Users/fixture/.local/bin:/Users/fixture/.bun/bin:/Users/fixture/.opencode/bin:/Users/fixture/.claude/local:/Users/fixture/.volta/bin:/Users/fixture/Library/pnpm:/opt/homebrew/bin:/usr/local/bin',
+  );
+  assert.equal(
+    launchEnvironment({PATH: '/usr/bin'}, 'linux', '/home/fixture', {exists}).PATH,
+    '/usr/bin:/home/fixture/.local/bin:/home/fixture/.bun/bin:/home/fixture/.opencode/bin:/home/fixture/.npm-global/bin:/home/fixture/.local/share/pnpm',
+  );
+});
+
+test('a shell that outlasts the startup bound is read again in the background', async () => {
+  const env = {HOME: '/Users/fixture', SHELL: '/bin/zsh', PATH: '/usr/bin'},
+    timeouts = [];
+  let late;
+  const received = new Promise((resolve) => {
+    late = resolve;
+  });
+  const resolved = await resolveLaunchEnvironment(env, {
+    platform: 'darwin',
+    exists: () => false,
+    execImpl: async (file, args, options) => {
+      timeouts.push(options.timeout);
+      if (timeouts.length === 1) throw Object.assign(Error('killed'), {killed: true});
+      return {stdout: '\0JOBLOOP_SHELL_PATH=/Users/fixture/.nvm/bin:/usr/bin\0'};
+    },
+    onLatePath: late,
+  });
+  assert.deepEqual(resolved, launchEnvironment(env, 'darwin', env.HOME, {exists: () => false}));
+  assert.deepEqual(await received, ['/Users/fixture/.nvm/bin', '/usr/bin']);
+  assert.equal(timeouts[0], 5000);
+  assert.ok(timeouts[1] > 5000);
+  // Other failures do not retry.
+  let calls = 0;
+  await resolveLaunchEnvironment(env, {
+    platform: 'darwin',
+    exists: () => false,
+    execImpl: async () => {
+      calls++;
+      throw Object.assign(Error('exit'), {code: 1});
+    },
+    onLatePath: () => assert.fail('must not report a late PATH'),
+  });
+  assert.equal(calls, 1);
 });

@@ -19,6 +19,7 @@ import {AgentTrace} from './system/agent-trace.mjs';
 import {registerDevTools} from './system/dev-tools.mjs';
 import {registerAutomationServices} from './automation/services.mjs';
 import {AutomationStore} from './automation/store.mjs';
+import {documentKey} from './automation/artifacts.mjs';
 import {createScanFailureReporter} from './system/scan-failure-report.mjs';
 import {createApplicationFailureReporter} from './system/application-failure-report.mjs';
 import {diagnosticsSetting, sentryTransport} from './system/diagnostics.mjs';
@@ -56,7 +57,7 @@ import {workerKey} from './automation/worker-key.mjs';
 import {BrowserTools} from './browser/tools.mjs';
 import {listChromeProfiles} from './browser/chrome-profiles.mjs';
 import {browserDefinition} from './templates/browser-definition.mjs';
-import {resolveLaunchEnvironment} from './agents/launch-environment.mjs';
+import {resolveLaunchEnvironment, refreshRegistryPath} from './agents/launch-environment.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 async function boot() {
@@ -69,6 +70,7 @@ async function boot() {
   }
   await app.whenReady();
   if (process.platform !== 'win32') process.env.PATH = (await resolveLaunchEnvironment()).PATH;
+  else void refreshRegistryPath();
   if (process.platform === 'darwin') {
     app.setAboutPanelOptions({applicationName: 'AutoJob'});
     if (!app.isPackaged) app.dock.setIcon(path.join(root, 'build/icon.png'));
@@ -138,7 +140,9 @@ async function boot() {
   core.db.exec('DROP TABLE IF EXISTS site_credentials');
   core.db.exec('DROP TABLE IF EXISTS captcha_settings; DROP TABLE IF EXISTS captcha_usage');
   let window,
-    quitting = false;
+    quitting = false,
+    quitReady = false,
+    quitAfterBoot = false;
   const emit = (channel, value) => {
     if (window && !window.isDestroyed()) window.webContents.send(channel, value);
   };
@@ -338,13 +342,35 @@ async function boot() {
     directory: web.workspace,
     documentPurposes: ['attachment'],
     beforeDocument: (id) => automationDb.assertIdle(id, {allowConversation: true}),
-    documentAdded: (id, document) =>
+    documentAdded: (id, document) => {
+      const key = documentKey(document.relative);
+      if (document.cv) {
+        const a = automationDb.get(id);
+        automationDb.put({
+          ...a,
+          cvFile: key,
+          ...(a.coverLetterFile === key ? {coverLetterFile: null} : {}),
+        });
+      }
       automationDb.message(
         id,
         'system',
-        `The user added a document: ${document.relative} (${document.name}). Use it only within this automation.`,
+        `The user added a document: ${document.relative} (${document.name})${document.cv ? ' as their CV' : ''}. Use it only within this automation.`,
         {document: document.relative, documentName: document.name},
-      ),
+      );
+    },
+    documentRemoved: (id, document) => {
+      const a = automationDb.get(id);
+      if (a.coverLetterFile === document.relative) automationDb.put({...a, coverLetterFile: null});
+      if (automationDb.get(id).cvFile === document.relative)
+        automationDb.put({...automationDb.get(id), cvFile: null});
+      automationDb.message(
+        id,
+        'system',
+        `The user removed a document: ${document.relative} (${document.name}). It no longer exists; do not use or mention it.`,
+        {document: document.relative, documentName: document.name},
+      );
+    },
     rename: (id, name) => automationDb.rename(id, name),
     remove: web.remove,
     browserDirectory: (id) => workspaceBrowserDirectory(data, core.workspaces.get(id)),
@@ -353,6 +379,11 @@ async function boot() {
       profile: core.workspaces.get(id).chromeProfile,
       lifecycle: {multiWorker: true},
       documentName: (relative) => documents.displayName(id, relative),
+      // The documents the user chose for every application, by workspace path.
+      chosenDocuments: () => {
+        const a = automationDb.get(id);
+        return {cv: a.cvFile ?? null, coverLetter: a.coverLetterFile ?? null};
+      },
     }),
     workers: {
       add: (id, input) => web.runtime.add(id, input),
@@ -483,6 +514,7 @@ async function boot() {
   handle('documents', (id) => documents.list(id));
   handle('pick-document', (id, options) => documents.pick(id, options));
   handle('rename-document', (id, file, name) => documents.rename(id, file, name));
+  handle('remove-document', (id, file) => documents.remove(id, file));
   handle('read-document', (id, file) => documents.read(id, file));
   handle('open-document', (id, file) => documents.open(id, file));
   handle('worker-add', (id, input) => workspaces.addWorker(id, input));
@@ -613,6 +645,8 @@ async function boot() {
     root,
     window: () => window,
     quitting: () => quitting,
+    // Closed before the quit cleanup below is registered: quit once it is.
+    quit: () => (quitReady ? app.quit() : (quitAfterBoot = true)),
     activity: () => ({
       running: activeRunIds().length,
       questions: new Map(
@@ -698,6 +732,8 @@ async function boot() {
       else reopen();
     })();
   });
+  quitReady = true;
+  if (quitAfterBoot) app.quit();
 }
 boot().catch((error) => {
   console.error(error);

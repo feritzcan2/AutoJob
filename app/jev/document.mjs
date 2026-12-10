@@ -215,7 +215,11 @@ export function renderedDocument() {
         };
   let canonicalUrl;
   const canonicals = [...document.querySelectorAll('head link[rel~="canonical"][href]')];
-  if (!loading && canonicals.length === 1)
+  // After an in-page route change (pushState) the head may still describe the
+  // address the document first loaded, so its canonical is not this page's.
+  const loadedUrl = performance.getEntriesByType?.('navigation')?.[0]?.name,
+    routed = Boolean(loadedUrl) && loadedUrl.split('#')[0] !== location.href.split('#')[0];
+  if (!loading && !routed && canonicals.length === 1)
     try {
       const u = new URL(canonicals[0].href, location.href);
       if (['http:', 'https:'].includes(u.protocol) && !u.username && !u.password && !location.hash)

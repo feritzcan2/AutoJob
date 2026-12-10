@@ -9,7 +9,7 @@ import {
   listChromeProfiles,
 } from '../app/browser/chrome-profiles.mjs';
 import {findChrome} from '../app/browser/chrome-installation.mjs';
-import {extensionInstalledInProfile, openChromeUrl} from '../app/jev/chrome.mjs';
+import {activateChrome, extensionInstalledInProfile, openChromeUrl} from '../app/jev/chrome.mjs';
 
 test('Chrome profile storage resolves the native per-user directory on each platform', () => {
   assert.equal(
@@ -160,4 +160,41 @@ test('launch uses the discovered installation and selected profile as arguments,
   } finally {
     await rm(directory, {recursive: true, force: true});
   }
+});
+
+test('raising a Chrome tab lets Chrome take the foreground on each platform', async () => {
+  const run = async (platform, allowed = true) => {
+    const calls = [];
+    await activateChrome(async () => calls.push('activate'), {
+      platform,
+      findChromeImpl: async () => '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      execImpl: async (file, args) => calls.push([file, ...args].join(' ')),
+      allowForegroundImpl: async () => {
+        calls.push('allow');
+        if (!allowed) throw Error('PowerShell unavailable');
+        return true;
+      },
+    });
+    return calls;
+  };
+  // Windows: the front app allows the foreground change before Chrome asks for it.
+  assert.deepEqual(await run('win32'), ['allow', 'activate']);
+  // A failed grant still selects the tab and focuses its window inside Chrome.
+  assert.deepEqual(await run('win32', false), ['allow', 'activate']);
+  // macOS: Chrome becomes the active app after the extension focused the window.
+  assert.deepEqual(await run('darwin'), [
+    'activate',
+    '/usr/bin/open -a /Applications/Google Chrome.app',
+  ]);
+  assert.deepEqual(await run('linux'), ['activate']);
+  // A tab that cannot be activated is reported.
+  await assert.rejects(
+    activateChrome(
+      async () => {
+        throw Error('Unknown Jev target');
+      },
+      {platform: 'win32', allowForegroundImpl: async () => true},
+    ),
+    /Unknown Jev target/,
+  );
 });

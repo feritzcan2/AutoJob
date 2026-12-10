@@ -74,7 +74,8 @@ pub use managed_process::{
     reap_tracked_managed_processes, recover_tracked_managed_process,
     register_existing_tracked_process, signal_process_tree, spawn_managed_process,
     spawn_resolved_tracked_managed_process, spawn_tracked_managed_process,
-    spawn_tracked_managed_process_with_environment, wait_for_process_tree_exit,
+    spawn_tracked_managed_process_with_environment, spawn_tracked_managed_process_with_stderr_log,
+    wait_for_process_tree_exit,
 };
 pub use path::{
     FutureDirectoryIdentity, PathComparisonInput, PathEntryState, canonical_directories_overlap,

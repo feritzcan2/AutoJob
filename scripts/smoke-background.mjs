@@ -19,7 +19,10 @@ const app = await electron.launch({
     JOBLOOP_UPDATE_CHECK: 'off',
   },
 });
-const exited = new Promise((resolve) => app.process().on('exit', resolve));
+let running = true;
+const exited = new Promise((resolve) => app.process().on('exit', resolve)).finally(() => {
+  running = false;
+});
 try {
   const page = await app.firstWindow(),
     errors = [];
@@ -36,6 +39,21 @@ try {
   const workspace = await page.evaluate(() =>
     window.jobloop.workspaceCreate('custom', {title: 'Background Fixture', goal: 'Synthetic'}),
   );
+  // A waiting yes/no question keeps the app running when its window closes.
+  const db = new DatabaseSync(path.join(data, 'jobloop.sqlite')),
+    question = {
+      id: 'tray-question',
+      text: 'Example GmbH, Backend Engineer.\nSign in on the open tab.',
+      recordId: null,
+      sourceUrl: null,
+      fields: [{id: 'loggedIn', label: 'Have you signed in?', type: 'boolean', required: true}],
+      answer: null,
+      createdAt: Date.now(),
+    };
+  db.prepare("UPDATE automations SET data=json_set(data,'$.questions',json(?)) WHERE id=?").run(
+    JSON.stringify([question]),
+    workspace.id,
+  );
   await page.reload();
   await page.waitForFunction(() => Boolean(window.jobloop));
   // An unpackaged build never registers a login item.
@@ -49,7 +67,7 @@ try {
   await page.locator('a[href="#config-background"]').click();
   await page.locator('#config-background-panel [data-help]:not(:empty)').waitFor();
   assert.equal(await page.locator('#config-background [data-login]').isDisabled(), true);
-  // Closing the window hides it; the app keeps running until it quits.
+  // While a question waits, closing the window hides it; the app keeps running.
   await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].close());
   await page.waitForTimeout(500);
   assert.deepEqual(
@@ -96,21 +114,7 @@ try {
   await page.waitForTimeout(300);
   assert.equal(await page.locator('[data-automation-pane=sources]').isVisible(), true);
   assert.deepEqual(errors, []);
-  // A waiting yes/no question is answered from the tray menu.
-  const db = new DatabaseSync(path.join(data, 'jobloop.sqlite')),
-    question = {
-      id: 'tray-question',
-      text: 'Example GmbH, Backend Engineer.\nSign in on the open tab.',
-      recordId: null,
-      sourceUrl: null,
-      fields: [{id: 'loggedIn', label: 'Have you signed in?', type: 'boolean', required: true}],
-      answer: null,
-      createdAt: Date.now(),
-    };
-  db.prepare("UPDATE automations SET data=json_set(data,'$.questions',json(?)) WHERE id=?").run(
-    JSON.stringify([question]),
-    workspace.id,
-  );
+  // The waiting yes/no question is answered from the tray menu.
   await page.waitForTimeout(6000);
   const item = await app.evaluate(() => {
     const entry = globalThis.trayMenu.items.find((i) => i.submenu);
@@ -141,7 +145,36 @@ try {
     new Promise((resolve) => setTimeout(() => resolve('timeout'), 20000)),
   ]);
   assert.notEqual(code, 'timeout', 'Quit must end the app even though closing only hides it.');
+} finally {
+  if (running) await app.close().catch(() => {});
+}
+// Nothing runs and no question waits: closing the window quits the app.
+const idle = await electron.launch({
+  executablePath: process.env.JOBLOOP_ELECTRON_BINARY || require('electron'),
+  args: [process.cwd()],
+  env: {
+    ...process.env,
+    JOBLOOP_DATA_DIR: await mkdtemp(path.join(tmpdir(), 'jobloop-background-idle-')),
+    JOBLOOP_DIAGNOSTICS: 'off',
+    JOBLOOP_UPDATE_CHECK: 'off',
+  },
+});
+let idleRunning = true;
+const idleExited = new Promise((resolve) => idle.process().on('exit', resolve)).finally(() => {
+  idleRunning = false;
+});
+try {
+  const page = await idle.firstWindow();
+  await page.waitForFunction(() => Boolean(window.jobloop));
+  await idle.evaluate(({BrowserWindow}) =>
+    setTimeout(() => BrowserWindow.getAllWindows()[0].close(), 10),
+  );
+  const code = await Promise.race([
+    idleExited,
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 20000)),
+  ]);
+  assert.notEqual(code, 'timeout', 'Closing the window of an idle app must end the app.');
   console.log('Background mode smoke passed.');
 } finally {
-  if (app.process().exitCode === null) await app.close().catch(() => {});
+  if (idleRunning) await idle.close().catch(() => {});
 }

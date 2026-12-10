@@ -164,6 +164,34 @@ test('a challenge that outlasts the grace period still starts the shared wait', 
     db.close();
   }
 });
+test('a clean page of the site loaded after a verification wait clears it from any tab', async () => {
+  const db = new DatabaseSync(':memory:');
+  let now = 100000;
+  const gate = new SiteAccess(db, {now: () => now}),
+    browser = new JevBrowser('/unused', {siteAccess: gate, challengeGraceMs: 0});
+  const listing = {url, title: 'Staff Engineer', text: 'Listing description'};
+  // The tab that met the challenge was closed; a new tab reached the site
+  // through another site's Apply link, without a navigation of its own.
+  const slotAt = (at) => ({
+    id: 'new-tab',
+    http: {url, status: 200, at},
+    page: {
+      evaluate: async (fn) => (fn === documentReadiness ? {url, loading: false} : listing),
+    },
+  });
+  try {
+    const wait = gate.block(url, 'verification');
+    now += minute;
+    // A document that loaded before the wait began proves nothing.
+    await browser.observeOnce(slotAt(wait.blockedAt - 1)).catch(() => {});
+    assert.equal(gate.status(url).waiting, true);
+    await browser.observeOnce(slotAt(wait.blockedAt + 1)).catch(() => {});
+    assert.equal(gate.status(url), null);
+    assert.equal(gate.assertAction(url + '/apply'), null);
+  } finally {
+    db.close();
+  }
+});
 test('a 429 challenge page is judged from its loaded document and handed to the user, not a rate-limit wait', async () => {
   const db = new DatabaseSync(':memory:'),
     gate = new SiteAccess(db),

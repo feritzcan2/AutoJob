@@ -140,7 +140,9 @@ export function unreportedSourceRun(db, id, runId, reason, now) {
       run,
       attempt,
       run.summary ?? 'The agent session was interrupted without a report.',
-      idleExhaustedSummary,
+      run.agentScreen
+        ? `${idleExhaustedSummary} The agent closed before it started working; its screen last showed:\n${run.agentScreen.slice(-600)}`
+        : idleExhaustedSummary,
     );
   const delay = [5000, 15000, 30000, 60000][Math.min(attempt - 1, 3)],
     recovery = {reason, attempt, readyAt: now + delay};

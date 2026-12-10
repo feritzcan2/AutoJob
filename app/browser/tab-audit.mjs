@@ -2,7 +2,8 @@
 // Judges each open Jev tab against the rules that close tabs when work ends.
 //   keep  - the tab still has work: a running run, a question, a form or a check
 //   leak  - a rule should already have closed it
-//   stale - kept on purpose, but no queued work will ever close it
+//   stale - kept on purpose, but no queued work will ever close it (a tab
+//           without a run label)
 const FORM_WAITING = ['prepared', 'executing', 'uncertain'];
 const FINAL_RECORD = ['completed', 'dismissed'];
 // An application that stopped because the user is not eligible or the
@@ -43,10 +44,9 @@ export function judgeTab(tab, lookup) {
     if (FORM_WAITING.includes(record.status)) return verdict('keep', `record_${record.status}`);
     if (lookup.openTask(run)) return verdict('keep', 'record_task_open');
     if (endedRun(run)) return verdict('leak', `record_${run.blocker.category}`);
-    return verdict(
-      run.status === 'completed' ? 'leak' : 'stale',
-      `record_${record.status}_run_${run.status}`,
-    );
+    // A stopped application (blocked, failed, interrupted) that no task picks
+    // up again and no question waits on has ended; a retry opens the listing.
+    return verdict('leak', `record_${record.status}_run_${run.status}`);
   }
   if (run.sourceUrl) {
     const newer = lookup.newerFinishedSourceRun(run);
@@ -59,15 +59,11 @@ export function judgeTab(tab, lookup) {
   return verdict(run.status === 'completed' ? 'leak' : 'stale', `run_${run.status}`);
 }
 
-// An unfinished application (blocked, failed, interrupted) with no queued
-// task and no question keeps its tabs this long for the user, then they close.
-export const STALE_RECORD_TAB_MS = 3 * 3600000;
-
 // Records whose tabs can close: their work ended for good (skipped, marked
-// applied, deleted), or it stopped and nothing has picked it up since
-// STALE_RECORD_TAB_MS. A record any of whose tabs a running run, a question or
-// a verification check of an unfinished record still holds keeps all of them.
-export function closableRecordIds(tabs, lookup, now = Date.now()) {
+// applied, deleted), or it stopped and no queued task or question picks it up
+// again. A record any of whose tabs a running run, a question or a
+// verification check of an unfinished record still holds keeps all of them.
+export function closableRecordIds(tabs, lookup) {
   const closable = new Set(),
     held = new Set();
   for (const tab of tabs) {
@@ -87,12 +83,7 @@ export function closableRecordIds(tabs, lookup, now = Date.now()) {
       continue;
     }
     if (final) closable.add(recordId);
-    else if (
-      run &&
-      !FORM_WAITING.includes(record.status) &&
-      !lookup.openTask(run) &&
-      (endedRun(run) || now - (run.finishedAt ?? now) >= STALE_RECORD_TAB_MS)
-    )
+    else if (run && !FORM_WAITING.includes(record.status) && !lookup.openTask(run))
       closable.add(recordId);
     else held.add(recordId);
   }

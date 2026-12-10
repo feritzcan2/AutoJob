@@ -148,20 +148,66 @@ export function associatedFileInput(node) {
   return null;
 }
 
+// Third-party form vocabulary for a CV field, a cover letter field and an
+// upload that takes any further document. Matched only against field labels.
+const CV_FIELD = /\b(?:resume|résumé|curriculum vitae|cv|lebenslauf)\b|özgeçmiş/i,
+  LETTER_FIELD = /cover\s*letter|anschreiben|ön\s*yazı/i,
+  OTHER_FIELD =
+    /\b(?:other|additional|further|supporting)\b|sonstige|weitere|zusätzliche|anlagen|diğer/i;
+
+// File name words, separated by spaces, dots, dashes or underscores anywhere
+// in the name ("Jane_Doe_CV_EN", "Max-Cover-Letter").
+const words = (filename) =>
+  ` ${filename
+    .replace(/\.[^.]+$/, '')
+    .replace(/[\s._-]+/g, ' ')
+    .toLowerCase()} `;
+const CV_NAME = / (?:cv|resume|résumé|lebenslauf|curriculum vitae|özgeçmiş) /,
+  LETTER_NAME = / (?:cover ?letter|anschreiben|ön ?yazı) /;
+
 export function validateUploadPurpose(label, filename) {
-  const name = filename.replace(/\.[^.]+$/, ''),
-    letterField = /cover\s*letter|anschreiben|ön\s*yazı/i.test(label),
-    cvField = /\b(?:resume|résumé|curriculum vitae|cv)\b/i.test(label);
-  // One field for either document ("Resume/CV or cover letter") takes both.
-  if (letterField && cvField) return;
-  if (letterField && /^(?:cv|resume|résumé)(?:[\s._-]|$)/i.test(name))
+  const name = words(filename),
+    letterField = LETTER_FIELD.test(label),
+    cvField = CV_FIELD.test(label),
+    cvName = CV_NAME.test(name),
+    letterName = LETTER_NAME.test(name);
+  // One field for either document ("Resume/CV or cover letter") takes both,
+  // and a name naming both documents says nothing.
+  if ((letterField && cvField) || (cvName && letterName)) return;
+  if (letterField && cvName)
     throw Error(
       'A CV file cannot be uploaded to the cover letter field; choose the correct cover letter document.',
     );
-  if (cvField && /^(?:cover[\s._-]*letter|anschreiben|ön[\s._-]*yazı)(?:[\s._-]|$)/i.test(name))
+  if (cvField && letterName)
     throw Error(
       'A cover letter file cannot be uploaded to the CV field; choose the correct CV document.',
     );
+}
+
+// The documents the user chose decide a CV or cover letter field, whatever
+// their file names: a CV field takes only the chosen CV (an upload that also
+// takes other documents takes any), and a cover letter field never takes it.
+// `relative` is the file's path in the workspace; `chosen` holds the
+// workspace paths of the user's CV and cover letter for every application.
+export function validateUploadRole(label, relative, {cv = null, coverLetter = null} = {}) {
+  const key = relative.split(path.sep).join('/'),
+    cvField = CV_FIELD.test(label),
+    letterField = LETTER_FIELD.test(label);
+  if (cvField === letterField) return;
+  const isCv = key === cv,
+    // Letters the app wrote live under cover-letters/ in generated/ or, saved
+    // earlier, in documents/.
+    isLetter = key === coverLetter || /^(?:generated|documents)\/cover-letters\//.test(key);
+  if (letterField && isCv)
+    throw Error(
+      `${key} is the CV the user chose; it cannot be uploaded to the cover letter field.`,
+    );
+  if (cvField && isLetter)
+    throw Error(
+      `${key} is a cover letter; it cannot be uploaded to the CV field. Upload the user's CV${cv ? ` ${cv}` : ''}.`,
+    );
+  if (cvField && cv && !isCv && !OTHER_FIELD.test(label))
+    throw Error(`The user chose ${cv} as their CV. Upload that file to this CV field.`);
 }
 
 // Playwright refuses in-memory files of 50 MB or more.

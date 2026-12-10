@@ -187,8 +187,12 @@ export class AgentSessions {
             if (this.engines.get(key) !== instance || this.sessions.get(key) !== s) return;
           }
           // The rendered screen shows what kept the message from the provider,
-          // such as a first-run prompt, so it travels with the failure.
-          if (event.event === 'delivery_failed' && this.screens.has(key)) {
+          // or what the provider printed when it closed (a first-run prompt, a
+          // sign-in request), so it travels with the failure.
+          if (
+            ['delivery_failed', 'eof', 'engine_exit'].includes(event.event) &&
+            this.screens.has(key)
+          ) {
             event = {...event, screen: await this.screens.get(key).text()};
             if (this.engines.get(key) !== instance || this.sessions.get(key) !== s) return;
           }

@@ -7,6 +7,7 @@ import {
   assertSubmitAllowed,
   submissionGuidance,
 } from '../app/records/submission.mjs';
+import {uncertainSubmissionBlocker} from '../app/automation/finish.mjs';
 
 test('submit labels are recognized across languages and navigation buttons are not', () => {
   for (const label of [
@@ -67,6 +68,42 @@ test('the fresh page after a submit is classified from generic wording', () => {
   assert.equal(classifySubmission('').quote, null);
   for (const outcome of ['confirmed', 'error', 'validation', 'unknown'])
     assert.equal(typeof submissionGuidance({outcome}), 'string');
+});
+
+test('a page that holds the application for an emailed link or code is a needs_code step', () => {
+  for (const text of [
+    'Verify your email\nWe sent an email to a@b.c. Click the verification link to complete your application.',
+    'Thank you for applying!\nPlease verify your email address to complete your application.',
+    'A verification code was sent to a@b.c. Enter the code below.\nSecurity code',
+    'Bitte bestätigen Sie Ihre E-Mail-Adresse über den Bestätigungslink.',
+  ]) {
+    const page = classifySubmission(text);
+    assert.equal(page.outcome, 'verify', text);
+    assert.match(submissionGuidance(page), /needs_code/);
+    const blocker = uncertainSubmissionBlocker({category: 'technical', reason: 'x'}, page);
+    assert.equal(blocker.category, 'needs_code');
+    assert.ok(blocker.reason.length <= 160);
+    assert.match(blocker.reason, /confirm the application/);
+  }
+  // A confirmation that only mentions a receipt email is still a confirmation.
+  assert.equal(
+    classifySubmission(
+      'Thank you for applying! We have sent you a confirmation email with the details.',
+    ).outcome,
+    'confirmed',
+  );
+  // A security-code field already on the form is not the reaction to the click.
+  const form = 'Apply\nEnter the verification code\nEmail';
+  assert.equal(classifySubmission(form + '\nPreview', form).outcome, 'unknown');
+  const long = uncertainSubmissionBlocker(null, {
+    outcome: 'verify',
+    quote: 'Verify your email '.repeat(20),
+  });
+  assert.ok(long.reason.length <= 160);
+  assert.equal(
+    uncertainSubmissionBlocker(null, {outcome: 'verify', quote: null}).category,
+    'needs_code',
+  );
 });
 
 test('only a reserved execute run may click submit, and only once', () => {

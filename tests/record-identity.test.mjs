@@ -121,6 +121,25 @@ test('observed canonical links join different URL shapes but not another task or
   assert.equal(f.core.workspaces.records.find(f.id, pretty).id, first.id);
 });
 
+test('a canonical shared by several listings in a task does not join their records', (t) => {
+  const f = fixture(t),
+    listing = (id) => base + '?job=' + id;
+  // An in-page route change can leave the first listing's canonical in the head.
+  for (const id of ['a', 'b', 'c'])
+    f.db.browserEvidence.rememberIdentity(f.run, {
+      url: listing(id),
+      canonicalUrl: listing('a'),
+      readiness: {loading: false},
+    });
+  const first = f.save(listing('a'), {title: 'First'});
+  const ids = ['b', 'c'].map((id) => f.save(listing(id), {title: 'Listing ' + id}).id);
+  assert.equal(new Set([first.id, ...ids]).size, 3);
+  assert.equal(f.db.results(f.id).length, 3);
+  const kept = f.db.result(f.id, first.id);
+  assert.equal(kept.title, 'First');
+  assert.equal(kept.url, listing('a'));
+});
+
 test('verified duplicate rows retain receipts and documents, resolve old IDs and cannot be submitted again', (t) => {
   const f = fixture(t),
     a = f.save(base),

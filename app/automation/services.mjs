@@ -28,6 +28,7 @@ import {
   setCoverLetterFile,
 } from './cover-letters.mjs';
 import {renderCoverLetterPdf} from './cover-letter-pdf.mjs';
+import {setCvFile} from './cv-file.mjs';
 import {
   findRecordContacts,
   editRecordContact,
@@ -65,7 +66,13 @@ export function registerAutomationServices({
   const runtime = new WebTasks(db, {
     changed,
     probeSource: (id, task) => browsers.probeAutomationSource(id, task),
-    onRunFinished: (id, run, options) => browsers.finishAutomationRun(id, run, options),
+    onRunFinished: async (id, run, options) => {
+      const result = await browsers.finishAutomationRun(id, run, options);
+      // An application that stopped with nothing queued and no question
+      // closes its tabs now, not only on the next periodic sweep.
+      if (run.recordId) void closeEndedRecordTabs(id).catch(() => {});
+      return result;
+    },
     browserReady: (id) => {
       if (browsers.status(id).ready) return true;
       const a = db.get(id);
@@ -339,6 +346,17 @@ export function registerAutomationServices({
     );
     changed(id);
     return a.coverLetterFile;
+  });
+  handle('cv-file', async (id, file) => {
+    const documents = (await listDocuments(workspace(id))).filter((d) => !d.generated);
+    const a = setCvFile(
+      db,
+      id,
+      file,
+      documents.map((d) => d.path),
+    );
+    changed(id);
+    return a.cvFile;
   });
   handle('automation-setup', (id) => runtime.setup(id));
   handle('automation-onboarding', (id, input) => runtime.onboard(id, input));
