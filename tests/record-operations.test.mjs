@@ -22,6 +22,7 @@ import {
 } from '../app/records/operations.mjs';
 import {recordOperationStatus, recordActivityAt} from '../src/record-operation-status.js';
 import {symlinkSkip} from './helpers/symlinks.mjs';
+import {fileURLToPath} from 'node:url';
 
 const source = 'https://example.test/list',
   settle = () => new Promise((r) => setImmediate(r));
@@ -1106,7 +1107,7 @@ test(
     await settle();
     run = f.launches.at(-1);
     flow = automationWorkflow({workspace, db: f.db, run, signal: {aborted: false}, browser});
-    await symlink(new URL(import.meta.url).pathname, path.join(workspace, 'outside.pdf'));
+    await symlink(fileURLToPath(import.meta.url), path.join(workspace, 'outside.pdf'));
     await assert.rejects(
       flow.call(f.id, run.id, 'browser_upload_document', {ref: 'file', filePath: 'outside.pdf'}),
       /in this workspace/,

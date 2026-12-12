@@ -12,11 +12,17 @@ const snapshot = await readFile(
 );
 const reader = `(() => { (${installFormSemantics.toString()})(); return ${snapshot}; })()`;
 
+// One Chrome per file: a launch takes seconds on slow runners, and a fresh
+// context still isolates each test.
+let chrome;
+test.after(async () => (await chrome)?.close());
 async function launch(t) {
-  const browser = await chromium.launch({channel: 'chrome', headless: true}).catch(() => null);
+  chrome ??= chromium.launch({channel: 'chrome', headless: true}).catch(() => null);
+  const browser = await chrome;
   if (!browser) return null;
-  t.after(() => browser.close());
-  return browser;
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  return context;
 }
 
 // Observe a page, then address the control whose label matches as an agent would.

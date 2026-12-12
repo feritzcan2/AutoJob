@@ -130,6 +130,23 @@ test('a later page keeps its own number; the last page and a stale page link no 
   );
   assert.equal(last.pagination.length, 1);
 
+  // The count is an estimate: 119 results would be 6 pages, but the site ends
+  // the list at page 4 and names no cursor after it.
+  const short = simplyHiredSearchPage(
+    `${search}&cursor=ABQ4`,
+    parseSimplyHiredSearch(
+      page([job(6)], {page: 4, total: 119, cursors: {1: 'a', 2: 'b', 3: 'c'}}),
+    ),
+  );
+  assert.equal(short.pagination[0].text, '4 of 4', 'the page without a next cursor is the last');
+  assert.equal(short.pagination.length, 1);
+  assert.match(short.text, /page 4 of 4/);
+  const ahead = simplyHiredSearchPage(
+    search,
+    parseSimplyHiredSearch(page([job(7)], {page: 2, total: 119, cursors: {1: 'a', 3: 'c'}})),
+  );
+  assert.equal(ahead.pagination[0].text, '2 of 6', 'the estimate stands while a next page exists');
+
   const cards = parseSimplyHiredSearch(
     page([job(5, {title: 'R&D Engineer'})], {}, {withData: false}),
   );

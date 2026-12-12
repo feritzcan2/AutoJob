@@ -195,7 +195,9 @@ test(
     await chmod(tool, 0o700);
     await requestDataLocation(f.options);
     await resolveDataDirectory({bootstrapDirectory: f.source});
-    assert.equal((await stat(path.join(f.destination, 'plugins/tool.sh'))).mode & 0o700, 0o700);
+    // Windows has no POSIX execute bits to preserve.
+    if (process.platform !== 'win32')
+      assert.equal((await stat(path.join(f.destination, 'plugins/tool.sh'))).mode & 0o700, 0o700);
     await assert.rejects(() =>
       stat(path.join(f.destination, 'browsers/profile/RunningChromeVersion')),
     );

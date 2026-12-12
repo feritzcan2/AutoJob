@@ -66,12 +66,18 @@ export function parseSimplyHiredSearch(html) {
       }));
     const page = Number(data.currentPageNumber),
       total = Number(data.resultCount),
-      cursor = data.pageCursors?.[String(page + 1)];
+      cursors = data.pageCursors,
+      cursor = cursors?.[String(page + 1)],
+      nextCursor = typeof cursor === 'string' && cursor ? cursor : null;
     return {
       jobs,
       total: Number.isSafeInteger(total) && total >= 0 ? total : null,
       page: Number.isSafeInteger(page) && page > 0 ? page : null,
-      nextCursor: typeof cursor === 'string' && cursor ? cursor : null,
+      nextCursor,
+      // The result count is an estimate: a search counted at 119 ends after
+      // 3 or 4 pages, and the cursor list then names no following page
+      // (observed 2026-12-11). That page is the last one.
+      last: !nextCursor && Boolean(cursors) && typeof cursors === 'object',
     };
   }
   const jobs = [];
@@ -87,16 +93,22 @@ export function parseSimplyHiredSearch(html) {
       postedAt: '',
       sponsored: false,
     });
-  return {jobs, total: null, page: null, nextCursor: null};
+  return {jobs, total: null, page: null, nextCursor: null, last: false};
 }
 
 // A results page lists its postings as listing links. The next page is the
 // address with the cursor the site gives for it; there is no other way to
-// address it.
-export function simplyHiredSearchPage(url, {jobs, total, page, nextCursor}) {
+// address it. A page whose data names no next page is the last one, whatever
+// the estimated count says.
+export function simplyHiredSearchPage(url, {jobs, total, page, nextCursor, last = false}) {
   const address = new URL(url),
     number = page ?? 1,
-    pages = total === null ? null : Math.max(1, Math.ceil(total / SIMPLYHIRED_PAGE_SIZE));
+    pages =
+      last && jobs.length
+        ? number
+        : total === null
+          ? null
+          : Math.max(1, Math.ceil(total / SIMPLYHIRED_PAGE_SIZE));
   const unique = [...new Map(jobs.map((job) => [job.url, job])).values()];
   const lines = [
     `SimplyHired job search results, page ${pages ? `${number} of ${pages}` : number}`,

@@ -13,3 +13,4 @@ tests/workable-collector.test.mjs:generic-api-key:14
 cfdc6be8ea0f76f575c020a9de265c2f32307ad4:src/appearance.js:generic-api-key:3
 6c6bbc4bbc1ac789d08e3a3b0fa05312b1736d81:extension/manifest.json:generic-api-key:7
 extension/manifest.json:generic-api-key:7
+f0d3f172515c9c7b8655690f16bf6d849e7f0a24:vendor/termloop/modules/agent-runtime/src/errors.rs:generic-api-key:301
